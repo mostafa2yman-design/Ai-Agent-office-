@@ -96,7 +96,7 @@ async function cmdPoll(argv) {
                 pendingCount: pending.length, pending,
                 jobs: Object.fromEntries(Object.values(data.jobs || {}).map((j) => [j.id, { stage: j.stage, roomName: j.roomName, updatedAt: j.updatedAt }])),
                 hint: pending.length
-                    ? 'اقرا كل job: plan_request = اكتب خطة بـ plan · plan_change_request = المستخدم طالب تعديل، اقرا changeNotes واكتب خطة معدّلة بـ plan (واذكر سبب التعديل) · exec_request = نفّذ الشغل واكتب النتيجة بـ result.'
+                    ? 'اقرا كل job: plan_request = اكتب خطة بـ plan · plan_change_request = المستخدم طالب تعديل، اقرا planMode (regenerate = خطة جديدة من الصفر · modify = عدّل على الخطة حسب changeNotes · alternative = طريق تاني خالص لنفس الهدف · accumulate = اعتبر كل changeNotes متراكمة وأعد التفكير) واكتب الخطة بـ plan · exec_request = نفّذ الشغل واكتب النتيجة بـ result.'
                     : 'مفيش شغل مستني. سجّل النبضة واقفل من غير تقرير.',
             });
             return;
@@ -135,14 +135,17 @@ async function cmdPlan(argv) {
         if (!job) throw new Error('مفيش أوردر بالمعرّف ' + id + ' على الجسر');
         if (job.stage === 'closed') throw new Error('الأوردر ' + id + ' مقفول — مينفعش تكتبله خطة');
         if (job.stage === 'canceled') throw new Error('الأوردر ' + id + ' ملغي — مينفعش تكتبله خطة');
+        const mode = job.stage === 'plan_change_request' ? (job.planMode || 'modify') : null;
+        const notes = Array.isArray(job.changeNotes) ? job.changeNotes.map((n) => n.note).filter(Boolean) : [];
+        const lastNote = notes.length ? notes[notes.length - 1] : '';
         job.plan = clean;
         job.planAt = Date.now();
         job.stage = 'plan_ready';
+        job.planMode = undefined;
         job.error = undefined;
-        const revising = job.stage === 'plan_change_request';
-        const lastNote = Array.isArray(job.changeNotes) && job.changeNotes.length ? job.changeNotes[job.changeNotes.length - 1].note : '';
-        trace(job, revising
-            ? 'Instinct عدّل الخطة بناءً على طلبك: ' + (lastNote || '(من غير ملاحظة)') + ' — الخطة الجديدة ' + clean.steps.length + ' خطوة'
+        const MODE_AR = { regenerate: 'خطة جديدة من الصفر', modify: 'تعديل على الخطة', alternative: 'خطة بديلة', accumulate: 'إعادة تفكير في ' + notes.length + ' ملاحظة متراكمة' };
+        trace(job, mode
+            ? 'Instinct كتب ' + (MODE_AR[mode] || 'خطة جديدة') + (lastNote ? ' — ملاحظتك: ' + lastNote : '') + ' · ' + clean.steps.length + ' خطوة' + (clean.hires.length ? ' · تعيين ' + clean.hires.length : '')
             : 'Instinct كتب الخطة (' + clean.steps.length + ' خطوة' + (clean.hires.length ? ' · تعيين ' + clean.hires.length : '') + ')');
         return d;
     });
