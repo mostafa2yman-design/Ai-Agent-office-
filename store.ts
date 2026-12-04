@@ -26,7 +26,7 @@ const headers = () => ({ apikey: SUPABASE_KEY, Authorization: 'Bearer ' + SUPABA
    وكيل Instinct هو اللي بيكتب الخطة والنتيجة والـheartbeat.
    الفصل ده مقصود: الوكيل عمره ما بيكتب حالة الواجهة، فمستحيل يمسح أوردراتك. */
 
-export type JobStage = 'plan_request' | 'plan_ready' | 'exec_request' | 'executing' | 'result_ready' | 'closed' | 'error';
+export type JobStage = 'plan_request' | 'plan_ready' | 'plan_change_request' | 'exec_request' | 'executing' | 'result_ready' | 'closed' | 'canceled' | 'error';
 
 export type JobHire = { agentId: string; name: string; role: string; reason: string };
 export type JobShared = { officeId: string; officeName: string; line: string };
@@ -53,6 +53,9 @@ export type Job = {
     trace?: { at: number; text: string }[];
     error?: string;
     closedAt?: number;
+    canceledAt?: number;
+    confirmedAt?: number;
+    changeNotes?: { at: number; note: string }[];
     updatedAt?: number;
 };
 
