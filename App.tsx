@@ -12,7 +12,7 @@ type Order = {
     text: string;
     at: number;
     files: Attach[];
-    status: 'plan' | 'running' | 'review' | 'closed';
+    status: 'plan' | 'running' | 'review' | 'closed' | 'canceled';
     plan: string[];
     hires: Hire[];
     shared: SharedReq[];
@@ -22,6 +22,8 @@ type Order = {
     result?: string;
     real?: boolean;
     bridgeError?: string;
+    confirmed?: boolean;
+    canceledAt?: number;
 };
 type View = Order & { job?: Job; stage?: JobStage; planReal: boolean; resultReal: boolean; trace: { at: number; text: string }[]; resultLink?: string; resultLinkLabel?: string; resultPoints: string[]; planNote?: string };
 
@@ -30,6 +32,7 @@ const STATE_LABEL: Record<Order['status'], string> = {
     running: 'قيد التنفيذ',
     review: 'التنفيذ جاهز — محتاج اعتماد استلامك',
     closed: 'مقبول ومقفول',
+    canceled: 'ملغي',
 };
 
 const SHARED: RoomDef[] = [
@@ -97,11 +100,13 @@ function mergeOrder(o: Order, job?: Job): View {
     const assign = job?.plan?.assign?.length ? job.plan.assign : (o.assign || []);
     let status: Order['status'] = o.status;
     if (o.status === 'closed') status = 'closed';
+    else if (o.status === 'canceled' || stage === 'canceled') status = 'canceled';
     else if (stage === 'result_ready') status = 'review';
     else if (o.status === 'running' || stage === 'exec_request' || stage === 'executing') status = 'running';
     const result = job?.result?.summary ? job.result.summary : o.result;
     return {
         ...o, status, plan: steps, hires, shared, assign, result,
+        confirmed: o.confirmed !== false,
         job, stage,
         planReal: Boolean(job?.plan?.steps?.length),
         resultReal: Boolean(job?.result?.summary),
@@ -115,6 +120,7 @@ function mergeOrder(o: Order, job?: Job): View {
 
 function stateLabel(v: View) {
     if (v.status === 'closed') return 'مقبول ومقفول';
+    if (v.status === 'canceled') return 'ملغي';
     if (v.stage === 'error') return 'الجسر وقف — محتاج تدخل';
     if (v.stage === 'result_ready') return 'النتيجة جاهزة — اعتمد الاستلام';
     if (v.status === 'review') return 'النتيجة جاهزة — اعتمد الاستلام';
@@ -127,10 +133,14 @@ function Avatar({ name, accent, size = 34 }: { name: string; accent: string; siz
     return <span className="of-av" style={{ width: size, height: size, background: accent, fontSize: size * 0.38 }}>{initials(name)}</span>;
 }
 
-function OrderCard({ view, bridgeNote, onApprovePlan, onApproveDelivery, onToReal }: {
+function OrderCard({ view, bridgeNote, onApprovePlan, onApproveDelivery, onToReal, onConfirm, onCancel, onChangePlan }: {
     view: View; bridgeNote: string;
     onApprovePlan: (o: Order) => void; onApproveDelivery: (o: Order) => void; onToReal: (o: Order) => void;
+    onConfirm: (o: Order) => void; onCancel: (o: Order) => void; onChangePlan: (o: Order, note: string) => void;
 }) {
+    const [askCancel, setAskCancel] = useState(false);
+    const [changeOpen, setChangeOpen] = useState(false);
+    const [note, setNote] = useState('');
     const order = view;
     const room = byId(order.roomId);
     const st = view.status;
@@ -151,6 +161,24 @@ function OrderCard({ view, bridgeNote, onApprovePlan, onApproveDelivery, onToRea
         <p className="of-order-text">{order.text}</p>
         {order.files.length > 0 && <div className="of-files">{order.files.map((f, i) => <span className="of-file" key={i}><span className="of-file-n">{f.name}</span><span className="of-file-s">{sizeText(f.size)}</span></span>)}</div>}
         {order.bridgeError && <p className="of-err">{order.bridgeError}</p>}
+
+        {st !== 'closed' && st !== 'canceled' && <div className="of-ctl">
+            {!order.confirmed
+                ? <button type="button" className="of-ctl-btn is-primary" onClick={() => onConfirm(view)}>أكد إن الطلب ده هو اللي قصدته</button>
+                : <span className="of-ctl-ok">الطلب متأكد ✓</span>}
+            {st === 'plan' && <button type="button" className="of-ctl-btn" onClick={() => setChangeOpen((v) => !v)}>تغيير الخطة</button>}
+            {!askCancel
+                ? <button type="button" className="of-ctl-btn is-danger" onClick={() => setAskCancel(true)}>إلغاء الأوردر</button>
+                : <span className="of-ctl-ask">متأكد إنك عايز تلغي؟
+                    <button type="button" className="of-ctl-btn is-danger" onClick={() => { setAskCancel(false); onCancel(view); }}>أيوه الغيه</button>
+                    <button type="button" className="of-ctl-btn" onClick={() => setAskCancel(false)}>رجوع</button>
+                </span>}
+        </div>}
+        {changeOpen && st === 'plan' && <div className="of-changebox">
+            <textarea className="of-input of-ta" rows={2} value={note} maxLength={400} placeholder="اكتب اللي عايز تغيّره في الخطة (مثال: خطوات أقل، أو مش عايز تعيين حد)" onChange={(e) => setNote(e.target.value)} />
+            <button type="button" className="of-ctl-btn is-primary" disabled={!note.trim()} onClick={() => { const n = note.trim(); if (!n) return; onChangePlan(view, n); setNote(''); setChangeOpen(false); }}>ابعت التعديل للـCEO</button>
+        </div>}
+        {st === 'canceled' && <p className="of-sub">الأوردر ملغي{order.canceledAt ? ' · ' + timeText(order.canceledAt) : ''} — مفيش تنفيذ هيحصل عليه.</p>}
 
         <h5 className="of-h5">خطوات التنفيذ{view.planReal && <em className="of-src">مكتوبة بواسطة Instinct</em>}</h5>
         {view.plan.length > 0
@@ -185,8 +213,8 @@ function OrderCard({ view, bridgeNote, onApprovePlan, onApproveDelivery, onToRea
         {view.job?.error && <p className="of-err">{view.job.error}</p>}
 
         {st === 'plan' && view.planReal && <div className="of-act">
-            <button type="button" className="of-approve" onClick={() => onApprovePlan(view)}>اعتمد الخطة وابدأ التنفيذ</button>
-            <span className="of-sub">بالاعتماد ده بيتعيّن الموظفون المطلوبين ويبدأ التنفيذ على الجسر. اعتماد الاستلام حاجة تانية خالص.</span>
+            <button type="button" className="of-approve" disabled={!order.confirmed} onClick={() => onApprovePlan(view)}>اعتمد الخطة وابدأ التنفيذ</button>
+            <span className="of-sub">{order.confirmed ? 'بالاعتماد ده بيتعيّن الموظفون المطلوبين ويبدأ التنفيذ على الجسر. اعتماد الاستلام حاجة تانية خالص.' : 'أكد الطلب الأول — الاعتماد بيشغّل تنفيذ حقيقي على الجسر.'}</span>
         </div>}
         {!isReal && (st === 'plan' || st === 'review') && <div className="of-act">
             <button type="button" className="of-approve" onClick={() => onToReal(view)}>حوّله لتنفيذ حقيقي على Instinct</button>
@@ -221,13 +249,15 @@ function bridgeStageText(stage?: JobStage) {
         case 'executing': return 'الجسر: بينفّذ';
         case 'result_ready': return 'الجسر: النتيجة اترجعت';
         case 'closed': return 'الجسر: مقفول';
+        case 'plan_change_request': return 'الجسر: مستني يعدّل الخطة';
+        case 'canceled': return 'الجسر: ملغي';
         case 'error': return 'الجسر: خطأ';
         default: return 'مفيش أثر على الجسر';
     }
 }
 
-function PersonPanel({ room, agent, views, bridgeNote, hired, onClose, onCreate, onApprovePlan, onApproveDelivery, onToReal }:
-    { room: RoomDef; agent: Agent; views: View[]; bridgeNote: string; hired: string[]; onClose: () => void; onCreate: (text: string, files: Attach[]) => void; onApprovePlan: (o: Order) => void; onApproveDelivery: (o: Order) => void; onToReal: (o: Order) => void }) {
+function PersonPanel({ room, agent, views, bridgeNote, hired, onClose, onCreate, onApprovePlan, onApproveDelivery, onToReal, onConfirm, onCancel, onChangePlan }:
+    { room: RoomDef; agent: Agent; views: View[]; bridgeNote: string; hired: string[]; onClose: () => void; onCreate: (text: string, files: Attach[]) => void; onApprovePlan: (o: Order) => void; onApproveDelivery: (o: Order) => void; onToReal: (o: Order) => void; onConfirm: (o: Order) => void; onCancel: (o: Order) => void; onChangePlan: (o: Order, note: string) => void }) {
     const isCeo = agent.id === room.ceo.id;
     const [text, setText] = useState('');
     const [files, setFiles] = useState<Attach[]>([]);
@@ -269,7 +299,7 @@ function PersonPanel({ room, agent, views, bridgeNote, hired, onClose, onCreate,
             <p className="of-sub">الأوردر بيتبعت لجسر Instinct اللي بيقرا المكتب، وInstinct نفسه هو اللي بيكتب الخطة وينفّذ. {bridgeNote}</p>
             {list.length > 0 && <>
                 <h4 className="of-h">{room.shared ? 'طلبات جاية من الشركات' : 'طلبات المكتب'} ({list.length})</h4>
-                {list.map((o) => <OrderCard key={o.id} view={o} bridgeNote={bridgeNote} onApprovePlan={onApprovePlan} onApproveDelivery={onApproveDelivery} onToReal={onToReal} />)}
+                {list.map((o) => <OrderCard key={o.id} view={o} bridgeNote={bridgeNote} onApprovePlan={onApprovePlan} onApproveDelivery={onApproveDelivery} onToReal={onToReal} onConfirm={onConfirm} onCancel={onCancel} onChangePlan={onChangePlan} />)}
             </>}
             <h4 className="of-h">{room.shared ? 'فريقه' : 'اللي اتعيّن جواه'} ({hired.length})</h4>
             {hired.length === 0
@@ -412,7 +442,7 @@ export function App() {
     const setOrders = (next: Order[]) => setState((prev: any) => ({ ...prev, orders: next }));
     const [sel, setSel] = useState<{ roomId: string; agentId: string } | null>(null);
     const [roomId, setRoomId] = useState(baseRooms[0].id);
-    const [viewMode, setViewMode] = useState<'room' | 'company' | 'office'>('room');
+    const [viewMode, setViewMode] = useState<'room' | 'company' | 'office'>('office');
 
     const bridge = sync.bridge;
     const beatAge = bridge?.heartbeat ? Date.now() - Date.parse(bridge.heartbeat) : null;
@@ -431,8 +461,9 @@ export function App() {
     const planN = views.filter((o) => o.status === 'plan').length;
     const reviewN = views.filter((o) => o.status === 'review').length;
     const awaiting = planN + reviewN;
-    const pending = views.filter((o) => o.status !== 'closed');
+    const pending = views.filter((o) => o.status !== 'closed' && o.status !== 'canceled');
     const closed = views.filter((o) => o.status === 'closed');
+    const canceled = views.filter((o) => o.status === 'canceled');
     const pendingByRoom = useMemo(() => pending.reduce((m, o) => {
         const ids = [o.roomId, ...o.shared.map((s) => s.officeId)];
         ids.forEach((id) => { m[id] = (m[id] || 0) + 1; });
@@ -495,6 +526,24 @@ export function App() {
         const fresh: Order = { ...o, real: true, status: 'plan', plan: [], hires: [], shared: [], assign: [], result: undefined, closedAt: undefined, bridgeError: undefined };
         setState((prev: any) => ({ ...prev, orders: prev.orders.map((x: Order) => (x.id === o.id ? fresh : x)) }));
         void sendJob(jobFor(r, fresh)).then((ok) => { if (!ok) setOrderError(o.id, 'التحويل مالمسش الجسر — جرّب تاني.'); });
+    };
+
+    const confirmOrder = (o: Order) => {
+        setState((prev: any) => ({ ...prev, orders: prev.orders.map((x: Order) => (x.id === o.id ? { ...x, confirmed: true } : x)) }));
+        void patchJob(o.id, (j) => ({ confirmedAt: Date.now(), trace: [...(j.trace || []), { at: Date.now(), text: 'أكدت إن الطلب ده هو اللي قصدته' }] }));
+    };
+
+    const cancelOrder = (o: Order) => {
+        void patchJob(o.id, (j) => ({ stage: 'canceled' as JobStage, canceledAt: Date.now(), trace: [...(j.trace || []), { at: Date.now(), text: 'لغيت الأوردر — مفيش تنفيذ هيحصل' }] }));
+        setState((prev: any) => ({ ...prev, orders: prev.orders.map((x: Order) => (x.id === o.id ? { ...x, status: 'canceled' as const, canceledAt: Date.now() } : x)) }));
+    };
+
+    const changePlan = (o: Order, note: string) => {
+        void patchJob(o.id, (j) => ({
+            stage: 'plan_change_request' as JobStage,
+            changeNotes: [...(j.changeNotes || []), { at: Date.now(), note }],
+            trace: [...(j.trace || []), { at: Date.now(), text: 'طلبت تعديل الخطة: ' + note }],
+        })).then((ok) => { if (!ok) setOrderError(o.id, 'طلب تعديل الخطة مالمسش الجسر — جرّب تاني.'); });
     };
 
     const people = [{ agent: room.ceo, at: room.ceoAt, isCeo: true }, ...hired.map((id, i) => ({ agent: room.pool.find((a) => a.id === id)!, at: room.slots[i % room.slots.length], isCeo: false }))].filter((p) => p.agent);
@@ -562,17 +611,22 @@ export function App() {
                             {hired.length === 0 && <div className="of-empty">الروم فيها الـCEO بس. ابدأ بأوردر وهو هيطلب تعيين اللي ناقص.</div>}
                         </div>}
                 {selected && <PersonPanel room={room} agent={selected} views={views} bridgeNote={bridgeNote} hired={hired} onClose={() => setSel(null)}
-                    onCreate={(t, f) => createOrder(room, t, f)} onApprovePlan={approvePlan} onApproveDelivery={approveDelivery} onToReal={toReal} />}
+                    onCreate={(t, f) => createOrder(room, t, f)} onApprovePlan={approvePlan} onApproveDelivery={approveDelivery} onToReal={toReal}
+                    onConfirm={confirmOrder} onCancel={cancelOrder} onChangePlan={changePlan} />}
             </div>
 
             <Group label={`أوردرات مفتوحة${awaiting ? ` · ${awaiting} مستني اعتمادك` : ''}`} heading>
                 {pending.length === 0
                     ? <p className="of-sub">مفيش أوردرات مفتوحة. اختار روم، دوس على الـCEO، واكتب «عايز مني إيه؟».</p>
-                    : <div className="of-orders">{[...pending].sort((a, b) => (a.status === 'running' ? 1 : 0) - (b.status === 'running' ? 1 : 0) || b.at - a.at).map((o) => <OrderCard key={o.id} view={o} bridgeNote={bridgeNote} onApprovePlan={approvePlan} onApproveDelivery={approveDelivery} onToReal={toReal} />)}</div>}
+                    : <div className="of-orders">{[...pending].sort((a, b) => (a.status === 'running' ? 1 : 0) - (b.status === 'running' ? 1 : 0) || b.at - a.at).map((o) => <OrderCard key={o.id} view={o} bridgeNote={bridgeNote} onApprovePlan={approvePlan} onApproveDelivery={approveDelivery} onToReal={toReal} onConfirm={confirmOrder} onCancel={cancelOrder} onChangePlan={changePlan} />)}</div>}
             </Group>
 
             {closed.length > 0 && <Group label={`أوردرات مقفولة · ${closed.length}`}>
-                <div className="of-orders">{[...closed].sort((a, b) => (b.closedAt || 0) - (a.closedAt || 0)).map((o) => <OrderCard key={o.id} view={o} bridgeNote={bridgeNote} onApprovePlan={approvePlan} onApproveDelivery={approveDelivery} onToReal={toReal} />)}</div>
+                <div className="of-orders">{[...closed].sort((a, b) => (b.closedAt || 0) - (a.closedAt || 0)).map((o) => <OrderCard key={o.id} view={o} bridgeNote={bridgeNote} onApprovePlan={approvePlan} onApproveDelivery={approveDelivery} onToReal={toReal} onConfirm={confirmOrder} onCancel={cancelOrder} onChangePlan={changePlan} />)}</div>
+            </Group>}
+
+            {canceled.length > 0 && <Group label={`أوردرات ملغية · ${canceled.length}`}>
+                <div className="of-orders">{[...canceled].sort((a, b) => (b.canceledAt || 0) - (a.canceledAt || 0)).map((o) => <OrderCard key={o.id} view={o} bridgeNote={bridgeNote} onApprovePlan={approvePlan} onApproveDelivery={approveDelivery} onToReal={toReal} onConfirm={confirmOrder} onCancel={cancelOrder} onChangePlan={changePlan} />)}</div>
             </Group>}
 
             <Group label="إزاي الأوردر بيمشي" heading>
