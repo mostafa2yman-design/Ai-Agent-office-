@@ -187,9 +187,9 @@ function OrderCard({ view, bridgeNote, onApprovePlan, onApproveDelivery, onToRea
             <button type="button" className="of-approve" onClick={() => onApprovePlan(view)}>اعتمد الخطة وابدأ التنفيذ</button>
             <span className="of-sub">بالاعتماد ده بيتعيّن الموظفون المطلوبين ويبدأ التنفيذ على الجسر. اعتماد الاستلام حاجة تانية خالص.</span>
         </div>}
-        {st === 'plan' && !view.planReal && !isReal && <div className="of-act">
+        {!isReal && (st === 'plan' || st === 'review') && <div className="of-act">
             <button type="button" className="of-approve" onClick={() => onToReal(view)}>حوّله لتنفيذ حقيقي على Instinct</button>
-            <span className="of-sub">الأوردر ده من النسخة القديمة (محاكاة). التحويل بيبعت نصه للجسر عشان Instinct يكتب خطة حقيقية وينفّذ.</span>
+            <span className="of-sub">الأوردر ده من النسخة القديمة (محاكاة). التحويل بيبعت نصه للجسر عشان Instinct يكتب خطة حقيقية وينفّذ، والنتيجة القديمة بتتشال.</span>
         </div>}
 
         {st === 'running' && <div className="of-act">
