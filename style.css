@@ -212,3 +212,16 @@ body { background: #f4f2ee; }
 .of-office-more { font-size: 11px; color: var(--ds-ink-2); }
 .of-office-f { font-size: 11.5px; color: var(--ds-ink-2); }
 .of-office-s { font-size: 11.5px; color: #3d3934; line-height: 1.4; }
+
+/* ===================== تحكم الأوردر: تأكيد / إلغاء / تغيير الخطة ===================== */
+.of-ctl { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0 2px; }
+.of-ctl-btn { min-height: 34px; padding: 0 12px; border-radius: 10px; border: 1px solid var(--ds-hairline); background: #fff; color: var(--ds-ink); font: inherit; font-size: 12.5px; cursor: pointer; }
+.of-ctl-btn.is-primary { background: #251f21; border-color: #251f21; color: #fff; font-weight: 700; }
+.of-ctl-btn.is-danger { color: #9b1c2a; border-color: #efc4c4; background: #fdf4f4; }
+.of-ctl-btn:disabled { opacity: .5; cursor: default; }
+.of-ctl-ok { font-size: 12px; color: #1f5a45; font-weight: 700; }
+.of-ctl-ask { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12.5px; color: #8f2222; background: #fdf4f4; border: 1px solid #efc4c4; border-radius: 10px; padding: 6px 10px; }
+.of-changebox { display: grid; gap: 8px; margin: 8px 0; }
+.of-approve:disabled { background: #c9c3ba; cursor: default; }
+.of-order-card.is-canceled { border-color: #e2d7d7; background: #faf8f8; }
+.of-pill-st.is-canceled { background: #efe6e6; color: #7a3b3b; }
