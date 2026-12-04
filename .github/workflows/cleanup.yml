@@ -1,0 +1,22 @@
+name: Clean up duplicate upload
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  cleanup:
+    if: github.event.head_commit.message != 'Remove duplicate files'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Remove duplicate files and this workflow
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git rm -f --ignore-unmatch 1-index.html 2-package.json 3-vite.config.mjs 4-instinct-files-shim.tsx 5-instinct-files-shim.css 6-.gitignore .github/workflows/cleanup.yml
+          git commit -m "Remove duplicate files"
+          git push
