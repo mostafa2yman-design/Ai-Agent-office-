@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Callout, Closing, FileCard, Group, Header } from '@instinct/files';
-import { useOfficeState } from './store';
+import { useOfficeState, sendJob, patchJob, Job, JobStage } from './store';
 import { Agent, RoomDef, baseRooms } from './data';
 
 type Hire = { roomId: string; agentId: string; name: string; role: string; bio: string; reason: string };
@@ -20,9 +20,11 @@ type Order = {
     startedAt?: number;
     closedAt?: number;
     result?: string;
+    real?: boolean;
+    bridgeError?: string;
 };
+type View = Order & { job?: Job; stage?: JobStage; planReal: boolean; resultReal: boolean; trace: { at: number; text: string }[]; resultLink?: string; resultLinkLabel?: string; resultPoints: string[]; planNote?: string };
 
-const RUN_MS = 12000;
 const STATE_LABEL: Record<Order['status'], string> = {
     plan: 'خطة بانتظار اعتمادك',
     running: 'قيد التنفيذ',
@@ -72,111 +74,165 @@ function timeText(ms: number) {
     const p = (n: number) => String(n).padStart(2, '0');
     return `${p(d.getHours())}:${p(d.getMinutes())}`;
 }
+function agoText(ms: number) {
+    const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
+    if (s < 60) return `قبل ${s} ثانية`;
+    const m = Math.round(s / 60);
+    if (m < 60) return `قبل ${m} دقيقة`;
+    const h = Math.round(m / 60);
+    return `قبل ${h} ساعة`;
+}
 function initials(name: string) {
     return name.trim().split(/\s+/).slice(0, 2).map((w) => w[0]).join('');
 }
 
-// الـCEO بيختار مين محتاج يعيّنه حسب كلام الأوردر
-function proposeHires(room: RoomDef, text: string, hired: string[]): Hire[] {
-    const free = room.pool.filter((a) => !hired.includes(a.id));
-    const hit = free.filter((a) => (a.keys || []).some((k) => text.includes(k)));
-    const pick = hit.length ? hit : free.slice(0, 2);
-    return pick.map((a) => ({
-        roomId: room.id, agentId: a.id, name: a.name, role: a.role,
-        bio: `${a.handles}${a.past && a.past[0] ? ' · آخر شغل: ' + a.past[0].title : ''}`,
-        reason: `الأوردر ده محتاج حد شغال في ${a.handles}`,
-    }));
+// دمج الأوردر (اللي كتبته) مع شغل الجسر (اللي كتبه Instinct) في حاجة واحدة للعرض
+function mergeOrder(o: Order, job?: Job): View {
+    const stage = job?.stage;
+    const steps = job?.plan?.steps?.length ? job.plan.steps : (o.plan || []);
+    const hires: Hire[] = job?.plan?.hires?.length
+        ? job.plan.hires.map((h) => ({ roomId: o.roomId, agentId: h.agentId, name: h.name, role: h.role, bio: h.reason, reason: h.reason }))
+        : (o.hires || []);
+    const shared = job?.plan?.shared?.length ? job.plan.shared : (o.shared || []);
+    const assign = job?.plan?.assign?.length ? job.plan.assign : (o.assign || []);
+    let status: Order['status'] = o.status;
+    if (o.status === 'closed') status = 'closed';
+    else if (stage === 'result_ready') status = 'review';
+    else if (o.status === 'running' || stage === 'exec_request' || stage === 'executing') status = 'running';
+    const result = job?.result?.summary ? job.result.summary : o.result;
+    return {
+        ...o, status, plan: steps, hires, shared, assign, result,
+        job, stage,
+        planReal: Boolean(job?.plan?.steps?.length),
+        resultReal: Boolean(job?.result?.summary),
+        trace: job?.trace || [],
+        resultPoints: job?.result?.points || [],
+        resultLink: job?.result?.link,
+        resultLinkLabel: job?.result?.linkLabel,
+        planNote: job?.plan?.note,
+    };
 }
 
-// لو الأوردر محتاج تخصص من مكتب مشترك، الـCEO بيطلبه من المكتب بدل ما يعيّن جواه
-function sharedFor(text: string): SharedReq[] {
-    const out: SharedReq[] = [];
-    if (/تصميم|لوجو|بوست|ستوري|كارت|هوية|إعلان|موشن|فيديو/.test(text)) out.push({ officeId: 'design', officeName: 'مكتب التصميم', line: 'تصميم الشغل المطلوب وتسليمه للـCEO' });
-    if (/محتوى|نصوص|نص|كوبي|سكريبت|كتابة|كابشن/.test(text)) out.push({ officeId: 'content', officeName: 'مكتب المحتوى', line: 'كتابة المحتوى المطلوب وتسليمه للـCEO' });
-    return out;
-}
-
-function buildPlan(room: RoomDef, hires: Hire[], shared: SharedReq[], assign: { name: string; line: string }[]): string[] {
-    const steps = [`${room.ceo.name} يراجع الطلب ويحدّد اللي محتاجه بالظبط`];
-    if (hires.length) steps.push(`تعيين ${hires.map((h) => h.name).join('، ')} قبل التنفيذ`);
-    if (shared.length) steps.push(`${shared.map((sh) => sh.officeName).join(' و ')} ينفّذ الجزء بتاعه ويسلّمه للـCEO`);
-    if (assign.length) steps.push(`توزيع الشغل على ${assign.map((a) => a.name).join('، ')}`);
-    steps.push('مراجعة النتيجة والتأكد إنها مطابقة للطلب');
-    steps.push('تسليمك النتيجة عشان تعتمد الاستلام');
-    return steps;
-}
-
-function buildResult(order: Order, room: RoomDef): string {
-    const names = [...order.assign.map((a) => a.name), ...order.hires.map((h) => h.name)];
-    const short = order.text.length > 90 ? order.text.slice(0, 90) + '…' : order.text;
-    return `${room.ceo.name} سلّم: «${short}» — اتنفّذ${names.length ? ' بواسطة ' + names.join('، ') : ''}${order.files.length ? '، و' + order.files.length + ' مرفق اتراجع' : ''}. النتيجة جاهزة لاعتماد استلامك.`;
+function stateLabel(v: View) {
+    if (v.status === 'closed') return 'مقبول ومقفول';
+    if (v.stage === 'error') return 'الجسر وقف — محتاج تدخل';
+    if (v.stage === 'result_ready') return 'النتيجة جاهزة — اعتمد الاستلام';
+    if (v.status === 'running') return v.stage === 'executing' ? 'قيد التنفيذ على الجسر' : 'اعتمدت — مستني الجسر يبدأ';
+    if (v.planReal) return 'خطة Instinct جاهزة — اعتمدها';
+    return 'بانتظار خطة Instinct';
 }
 
 function Avatar({ name, accent, size = 34 }: { name: string; accent: string; size?: number }) {
     return <span className="of-av" style={{ width: size, height: size, background: accent, fontSize: size * 0.38 }}>{initials(name)}</span>;
 }
 
-function OrderCard({ order, onApprovePlan, onApproveDelivery }: { order: Order; onApprovePlan: (o: Order) => void; onApproveDelivery: (o: Order) => void }) {
+function OrderCard({ view, bridgeNote, onApprovePlan, onApproveDelivery, onToReal }: {
+    view: View; bridgeNote: string;
+    onApprovePlan: (o: Order) => void; onApproveDelivery: (o: Order) => void; onToReal: (o: Order) => void;
+}) {
+    const order = view;
     const room = byId(order.roomId);
-    const st = order.status;
+    const st = view.status;
+    const isReal = Boolean(view.job) || Boolean(order.real);
     return <div className={'of-order-card is-' + st}>
         <div className="of-order-top">
             <span className="of-sw" style={{ background: room.accent }} />
             <strong>{room.name}</strong>
             <span className="of-order-time">{timeText(order.at)}</span>
-            <span className={'of-pill-st is-' + st}>{STATE_LABEL[st]}</span>
+            <span className={'of-pill-st is-' + st}>{stateLabel(view)}</span>
+        </div>
+        <div className="of-badges">
+            {isReal
+                ? <span className="of-badge is-real">تنفيذ حقيقي · Instinct</span>
+                : <span className="of-badge is-sim">محاكاة قديمة — مفيش وكيل حقيقي ورا الأوردر ده</span>}
+            {view.job && <span className="of-badge">{bridgeStageText(view.job.stage)}</span>}
         </div>
         <p className="of-order-text">{order.text}</p>
         {order.files.length > 0 && <div className="of-files">{order.files.map((f, i) => <span className="of-file" key={i}><span className="of-file-n">{f.name}</span><span className="of-file-s">{sizeText(f.size)}</span></span>)}</div>}
+        {order.bridgeError && <p className="of-err">{order.bridgeError}</p>}
 
-        <h5 className="of-h5">خطوات التنفيذ</h5>
-        <ol className="of-plan">{order.plan.map((step, i) => <li key={i}>{step}</li>)}</ol>
+        <h5 className="of-h5">خطوات التنفيذ{view.planReal && <em className="of-src">مكتوبة بواسطة Instinct</em>}</h5>
+        {view.plan.length > 0
+            ? <ol className="of-plan">{view.plan.map((step, i) => <li key={i}>{step}</li>)}</ol>
+            : <p className="of-sub">{st === 'closed' ? 'مفيش خطة مسجّلة.' : bridgeNote}</p>}
+        {view.planNote && <p className="of-sub">{view.planNote}</p>}
 
-        {order.hires.length > 0 && <>
-            <h5 className="of-h5">التعيينات المطلوبة ({order.hires.length})</h5>
+        {view.hires.length > 0 && <>
+            <h5 className="of-h5">التعيينات المطلوبة ({view.hires.length})</h5>
             <ul className="of-hires">
-                {order.hires.map((h) => <li key={h.agentId}>
+                {view.hires.map((h) => <li key={h.agentId || h.name}>
                     <strong>{h.name}</strong>
                     <span className="of-hire-role">{h.role}</span>
                     <span className="of-bio">{h.bio}</span>
                 </li>)}
             </ul>
         </>}
-        {order.shared.length > 0 && <ul className="of-assign">
-            {order.shared.map((sh) => <li key={sh.officeId} className="is-shared"><strong>{sh.officeName}</strong><span>{sh.line}</span><em className="of-tag">مكتب مشترك</em></li>)}
+        {view.shared.length > 0 && <ul className="of-assign">
+            {view.shared.map((sh) => <li key={sh.officeId} className="is-shared"><strong>{sh.officeName}</strong><span>{sh.line}</span><em className="of-tag">مكتب مشترك</em></li>)}
+        </ul>}
+        {view.assign.length > 0 && <ul className="of-assign">
+            {view.assign.map((a, i) => <li key={i}><strong>{a.name}</strong><span>{a.line}</span></li>)}
         </ul>}
 
-        {st === 'plan' && <div className="of-act">
-            <button type="button" className="of-approve" onClick={() => onApprovePlan(order)}>اعتمد الخطة وابدأ التنفيذ</button>
-            <span className="of-sub">بالاعتماد ده بيتعيّن الموظفون المطلوبين ويبدأ التنفيذ. اعتماد الاستلام حاجة تانية خالص.</span>
+        {view.trace.length > 0 && <>
+            <h5 className="of-h5">اللي حصل فعلاً</h5>
+            <ul className="of-trace">
+                {view.trace.slice(-6).map((t, i) => <li key={i}><span>{timeText(t.at)}</span>{t.text}</li>)}
+            </ul>
+        </>}
+
+        {view.job?.error && <p className="of-err">{view.job.error}</p>}
+
+        {st === 'plan' && view.planReal && <div className="of-act">
+            <button type="button" className="of-approve" onClick={() => onApprovePlan(view)}>اعتمد الخطة وابدأ التنفيذ</button>
+            <span className="of-sub">بالاعتماد ده بيتعيّن الموظفون المطلوبين ويبدأ التنفيذ على الجسر. اعتماد الاستلام حاجة تانية خالص.</span>
+        </div>}
+        {st === 'plan' && !view.planReal && !isReal && <div className="of-act">
+            <button type="button" className="of-approve" onClick={() => onToReal(view)}>حوّله لتنفيذ حقيقي على Instinct</button>
+            <span className="of-sub">الأوردر ده من النسخة القديمة (محاكاة). التحويل بيبعت نصه للجسر عشان Instinct يكتب خطة حقيقية وينفّذ.</span>
         </div>}
 
         {st === 'running' && <div className="of-act">
-            <span className="of-running"><span className="of-spin" />الـCEO والفريق بينفّذوا الخطة… هيعرضوا النتيجة عليك لما تخلص.</span>
+            <span className="of-running"><span className="of-spin" />{view.stage === 'executing' ? 'Instinct بينفّذ الخطة… النتيجة هتظهر هنا لما تخلص.' : 'الخطة معتمدة — مستني الجسر يبدأ التنفيذ.'}</span>
+        </div>}
+
+        {(st === 'review' || st === 'closed') && (view.result || view.resultPoints.length > 0) && <div className="of-act">
+            <h5 className="of-h5">النتيجة{view.resultReal && <em className="of-src">تنفيذ حقيقي بواسطة Instinct</em>}{!view.resultReal && <em className="of-src is-sim">محاكاة</em>}</h5>
+            {view.result && <p className="of-result">{view.result}</p>}
+            {view.resultPoints.length > 0 && <ul className="of-plan">{view.resultPoints.map((p, i) => <li key={i}>{p}</li>)}</ul>}
+            {view.resultLink && <p className="of-sub"><a className="of-result-link" href={view.resultLink} target="_blank" rel="noreferrer">{view.resultLinkLabel || 'افتح التسليم'}</a></p>}
         </div>}
 
         {st === 'review' && <div className="of-act">
-            <h5 className="of-h5">النتيجة</h5>
-            <p className="of-result">{order.result}</p>
-            <button type="button" className="of-approve is-dark" onClick={() => onApproveDelivery(order)}>اعتمد الاستلام واقفل الأوردر</button>
+            <button type="button" className="of-approve is-dark" onClick={() => onApproveDelivery(view)}>اعتمد الاستلام واقفل الأوردر</button>
         </div>}
-
         {st === 'closed' && <div className="of-act">
-            <h5 className="of-h5">النتيجة المسلّمة</h5>
-            <p className="of-result">{order.result}</p>
             <p className="of-sub">مقبول ومقفول{order.closedAt ? ' · ' + timeText(order.closedAt) : ''}. مفيش حاجة مفتوحة على الأوردر ده.</p>
         </div>}
     </div>;
 }
 
-function PersonPanel({ room, agent, orders, hired, onClose, onCreate, onApprovePlan, onApproveDelivery }:
-    { room: RoomDef; agent: Agent; orders: Order[]; hired: string[]; onClose: () => void; onCreate: (text: string, files: Attach[]) => void; onApprovePlan: (o: Order) => void; onApproveDelivery: (o: Order) => void }) {
+function bridgeStageText(stage?: JobStage) {
+    switch (stage) {
+        case 'plan_request': return 'الجسر: مستني يقرا الطلب';
+        case 'plan_ready': return 'الجسر: الخطة اترجعت';
+        case 'exec_request': return 'الجسر: التنفيذ مطلوب';
+        case 'executing': return 'الجسر: بينفّذ';
+        case 'result_ready': return 'الجسر: النتيجة اترجعت';
+        case 'closed': return 'الجسر: مقفول';
+        case 'error': return 'الجسر: خطأ';
+        default: return 'مفيش أثر على الجسر';
+    }
+}
+
+function PersonPanel({ room, agent, views, bridgeNote, hired, onClose, onCreate, onApprovePlan, onApproveDelivery, onToReal }:
+    { room: RoomDef; agent: Agent; views: View[]; bridgeNote: string; hired: string[]; onClose: () => void; onCreate: (text: string, files: Attach[]) => void; onApprovePlan: (o: Order) => void; onApproveDelivery: (o: Order) => void; onToReal: (o: Order) => void }) {
     const isCeo = agent.id === room.ceo.id;
     const [text, setText] = useState('');
     const [files, setFiles] = useState<Attach[]>([]);
     const fileRef = useRef<HTMLInputElement>(null);
-    const mine = orders.filter((o) => o.roomId === room.id);
-    const incoming = orders.filter((o) => o.shared.some((s) => s.officeId === room.id));
+    const mine = views.filter((o) => o.roomId === room.id);
+    const incoming = views.filter((o) => o.shared.some((s) => s.officeId === room.id));
     const list = room.shared ? incoming : mine;
     const send = () => { const t = text.trim(); if (!t) return; onCreate(t, files); setText(''); setFiles([]); if (fileRef.current) fileRef.current.value = ''; };
     const addFiles = (fl: FileList | null) => {
@@ -209,10 +265,10 @@ function PersonPanel({ room, agent, orders, hired, onClose, onCreate, onApproveP
                 <button type="button" className="of-file-x" aria-label={'امسح ' + f.name} onClick={() => setFiles(files.filter((_, k) => k !== i))}>×</button>
             </span>)}</div>}
             <button type="button" className="of-add" disabled={!text.trim()} onClick={send}>ابعت الأوردر للـCEO</button>
-            <p className="of-sub">الـCEO بيقسّمه على اللي تحته، ولو الطلب محتاج تخصص بيطلب تعيينه، والطلب بيفضل «بانتظار اعتمادك» لحد ما تعتمده.</p>
+            <p className="of-sub">الأوردر بيتبعت لجسر Instinct اللي بيقرا المكتب، وInstinct نفسه هو اللي بيكتب الخطة وينفّذ. {bridgeNote}</p>
             {list.length > 0 && <>
                 <h4 className="of-h">{room.shared ? 'طلبات جاية من الشركات' : 'طلبات المكتب'} ({list.length})</h4>
-                {list.map((o) => <OrderCard key={o.id} order={o} onApprovePlan={onApprovePlan} onApproveDelivery={onApproveDelivery} />)}
+                {list.map((o) => <OrderCard key={o.id} view={o} bridgeNote={bridgeNote} onApprovePlan={onApprovePlan} onApproveDelivery={onApproveDelivery} onToReal={onToReal} />)}
             </>}
             <h4 className="of-h">{room.shared ? 'فريقه' : 'اللي اتعيّن جواه'} ({hired.length})</h4>
             {hired.length === 0
@@ -237,57 +293,88 @@ export function App() {
     const [sel, setSel] = useState<{ roomId: string; agentId: string } | null>(null);
     const [roomId, setRoomId] = useState(baseRooms[0].id);
 
+    const bridge = sync.bridge;
+    const beatAge = bridge?.heartbeat ? Date.now() - Date.parse(bridge.heartbeat) : null;
+    const bridgeAlive = beatAge !== null && beatAge < 15 * 60 * 1000;
+    const everyMin = bridge?.intervalMin || 5;
+    const bridgeNote = bridge
+        ? (bridgeAlive
+            ? `الجسر شغال — آخر نبضة ${agoText(Date.parse(bridge.heartbeat!))}، بيفحص كل ${everyMin} دقايق.`
+            : `الجسر واقف من ${agoText(Date.parse(bridge.heartbeat!))} — الطلبات هتستنى لحد ما يرجع.`)
+        : 'الجسر لسه ما اتوصلش — الطلبات هتستنى لحد ما وكيل Instinct يقرا.';
+
+    const views = useMemo(() => orders.map((o) => mergeOrder(o, bridge?.jobs?.[o.id])), [orders, bridge]);
     const room = byId(roomId);
     const hired = hiredMap[room.id] || [];
     const hiredAll = (id: string) => hiredMap[id] || [];
-    const planN = orders.filter((o) => o.status === 'plan').length;
-    const reviewN = orders.filter((o) => o.status === 'review').length;
+    const planN = views.filter((o) => o.status === 'plan').length;
+    const reviewN = views.filter((o) => o.status === 'review').length;
     const awaiting = planN + reviewN;
-    const pending = orders.filter((o) => o.status !== 'closed');
-    const closed = orders.filter((o) => o.status === 'closed');
+    const pending = views.filter((o) => o.status !== 'closed');
+    const closed = views.filter((o) => o.status === 'closed');
     const pendingByRoom = useMemo(() => pending.reduce((m, o) => {
         const ids = [o.roomId, ...o.shared.map((s) => s.officeId)];
         ids.forEach((id) => { m[id] = (m[id] || 0) + 1; });
         return m;
-    }, {} as Record<string, number>), [orders]);
+    }, {} as Record<string, number>), [pending]);
+
+    const setOrderError = (id: string, msg: string) => setState((prev: any) => ({
+        ...prev, orders: prev.orders.map((x: Order) => (x.id === id ? { ...x, bridgeError: msg } : x)),
+    }));
+
+    const jobFor = (r: RoomDef, o: Order): Job => ({
+        id: o.id, stage: 'plan_request',
+        room: r.id, roomName: r.name, ceo: r.ceo.name, ceoRole: r.ceo.role, about: r.about,
+        text: o.text, files: o.files,
+        pool: r.pool.map((a) => ({ id: a.id, name: a.name, role: a.role, handles: a.handles })),
+        createdAt: Date.now(),
+        trace: [{ at: Date.now(), text: 'الأوردر وصل جسر Instinct — مستني الخطة' }],
+    });
 
     const createOrder = (r: RoomDef, text: string, files: Attach[]) => {
-        const already = hiredAll(r.id);
-        const hires = r.shared ? [] : proposeHires(r, text, already);
-        const shared = sharedFor(text);
-        const assign = r.pool.filter((a) => already.includes(a.id)).slice(0, 3).map((a) => ({ name: a.name, line: a.handles }));
         const o: Order = {
             id: 'o-' + Date.now().toString(36), roomId: r.id, text, at: Date.now(), files,
-            status: 'plan', plan: buildPlan(r, hires, shared, assign), hires, shared, assign,
+            status: 'plan', plan: [], hires: [], shared: [], assign: [], real: true,
         };
         setState((prev: any) => ({ ...prev, orders: [o, ...prev.orders] }));
+        void sendJob(jobFor(r, o)).then((ok) => { if (!ok) setOrderError(o.id, 'الأوردر اتحفظ بس مالوش وصول للجسر — جرّب تبعته تاني.'); });
     };
-    // اعتماد الخطة: بيعيّن الموظفين ويحوّل الأوردر لـ«قيد التنفيذ» في نفس التحديث
+
+    // اعتماد الخطة: بيعيّن الموظفين ويحوّل الأوردر لـ«قيد التنفيذ» ويبلّغ الجسر
     const approvePlan = (o: Order) => {
-        const fresh = o.hires.map((h) => h.agentId);
-        setState((prev: any) => {
-            const have: string[] = prev.hired?.[o.roomId] || [];
-            const nextHired = [...have, ...fresh.filter((id) => !have.includes(id))];
-            return {
-                ...prev,
-                hired: { ...prev.hired, [o.roomId]: nextHired },
-                orders: prev.orders.map((x: Order) => (x.id === o.id && x.status === 'plan' ? { ...x, status: 'running' as const, startedAt: Date.now() } : x)),
-            };
+        const fresh = (o.hires || []).map((h) => h.agentId).filter(Boolean);
+        void patchJob(o.id, (j) => ({
+            stage: 'exec_request' as JobStage, approvedAt: Date.now(),
+            trace: [...(j.trace || []), { at: Date.now(), text: 'اعتمدت الخطة — التنفيذ اتبعت للجسر' }],
+        })).then((ok) => {
+            if (!ok) { setOrderError(o.id, 'اعتماد الخطة مالمسش الجسر — جرّب تاني.'); return; }
+            setState((prev: any) => {
+                const have: string[] = prev.hired?.[o.roomId] || [];
+                const nextHired = [...have, ...fresh.filter((id) => !have.includes(id))];
+                return {
+                    ...prev,
+                    hired: { ...prev.hired, [o.roomId]: nextHired },
+                    orders: prev.orders.map((x: Order) => (x.id === o.id && x.status === 'plan' ? { ...x, status: 'running' as const, startedAt: Date.now(), bridgeError: undefined } : x)),
+                };
+            });
         });
     };
-    const approveDelivery = (o: Order) => setState((prev: any) => ({ ...prev, orders: prev.orders.map((x: Order) => (x.id === o.id && x.status === 'review' ? { ...x, status: 'closed' as const, closedAt: Date.now() } : x)) }));
 
-    useEffect(() => {
-        const t = setInterval(() => {
-            const now = Date.now();
-            const due = orders.some((o) => o.status === 'running' && o.startedAt && now - o.startedAt > RUN_MS);
-            if (!due) return;
-            setState((prev: any) => ({ ...prev, orders: prev.orders.map((o: Order) => (o.status === 'running' && o.startedAt && now - o.startedAt > RUN_MS
-                ? { ...o, status: 'review' as const, result: buildResult(o, byId(o.roomId)) }
-                : o)) }));
-        }, 2000);
-        return () => clearInterval(t);
-    }, [orders]);
+    const approveDelivery = (o: Order) => {
+        void patchJob(o.id, (j) => ({
+            stage: 'closed' as JobStage, closedAt: Date.now(),
+            trace: [...(j.trace || []), { at: Date.now(), text: 'اعتمدت الاستلام — الأوردر اتقفل' }],
+        }));
+        setState((prev: any) => ({ ...prev, orders: prev.orders.map((x: Order) => (x.id === o.id ? { ...x, status: 'closed' as const, closedAt: Date.now() } : x)) }));
+    };
+
+    // تحويل أوردر قديم (محاكاة) لأوردر حقيقي على الجسر
+    const toReal = (o: Order) => {
+        const r = byId(o.roomId);
+        const fresh: Order = { ...o, real: true, status: 'plan', plan: [], hires: [], shared: [], assign: [], result: undefined, closedAt: undefined, bridgeError: undefined };
+        setState((prev: any) => ({ ...prev, orders: prev.orders.map((x: Order) => (x.id === o.id ? fresh : x)) }));
+        void sendJob(jobFor(r, fresh)).then((ok) => { if (!ok) setOrderError(o.id, 'التحويل مالمسش الجسر — جرّب تاني.'); });
+    };
 
     const people = [{ agent: room.ceo, at: room.ceoAt, isCeo: true }, ...hired.map((id, i) => ({ agent: room.pool.find((a) => a.id === id)!, at: room.slots[i % room.slots.length], isCeo: false }))].filter((p) => p.agent);
     const selected = sel && sel.roomId === room.id ? agentOf(room, sel.agentId) : null;
@@ -296,7 +383,7 @@ export function App() {
     return <FileCard>
         <div dir="rtl" className="of-root">
             <Header title="مكتب الوكلاء" fact={`${companies.length} شركات · ${shared.length} مكاتب مشتركة · ${awaiting} مستني اعتمادك (${planN} خطة · ${reviewN} استلام)`}
-                intro="كل business له روم لوحده بشكل isometric، جواه الـCEO بس في الأول. تدوس على الـCEO، تكتب «عايز مني إيه؟» وتبعت الأوردر، وهو يوزّعه ولو محتاج تخصص بيطلب تعيينه — ومفيش حاجة بتتعتمد غير لما تعتمدها." />
+                intro="كل business له روم لوحده بشكل isometric، جواه الـCEO بس في الأول. تدوس على الـCEO، تكتب «عايز مني إيه؟» وتبعت الأوردر، وInstinct هو اللي بيكتب الخطة وينفّذ — ومفيش حاجة بتتعتمد غير لما تعتمدها." />
 
             <div className={'of-sync' + (sync.online ? ' is-on' : '')}>
                 <span className="of-sync-dot" />
@@ -304,6 +391,12 @@ export function App() {
                     ? 'متصل · ' + (sync.lastSync ? `آخر تحديث قبل ${Math.max(0, Math.round((Date.now() - sync.lastSync) / 1000))} ثانية` : 'بيتزامن...')
                     : 'مش متصل بالسيرفر — بيحفظ على الجهاز ويرفع أول ما يرجع'}
             </div>
+            <div className={'of-bridge' + (bridgeAlive ? ' is-on' : '')}>
+                <span className="of-bridge-dot" />
+                <strong>جسر Instinct</strong>
+                <span>{bridgeNote}</span>
+            </div>
+
             <div className="of-tabs">
                 <div className="of-tab-group"><span className="of-tab-l">الشركات</span>
                     {companies.map((r) => <button type="button" key={r.id} className={'of-chip' + (room.id === r.id ? ' is-on' : '')} onClick={() => { setRoomId(r.id); setSel(null); }}>
@@ -328,31 +421,31 @@ export function App() {
                     <span className="of-hot-name">{p.isCeo ? 'CEO · ' : ''}{p.agent.name}</span>
                 </button>)}
                 {hired.length === 0 && <div className="of-empty">الروم فيها الـCEO بس. ابدأ بأوردر وهو هيطلب تعيين اللي ناقص.</div>}
-                {selected && <PersonPanel room={room} agent={selected} orders={orders} hired={hired} onClose={() => setSel(null)}
-                    onCreate={(t, f) => createOrder(room, t, f)} onApprovePlan={approvePlan} onApproveDelivery={approveDelivery} />}
+                {selected && <PersonPanel room={room} agent={selected} views={views} bridgeNote={bridgeNote} hired={hired} onClose={() => setSel(null)}
+                    onCreate={(t, f) => createOrder(room, t, f)} onApprovePlan={approvePlan} onApproveDelivery={approveDelivery} onToReal={toReal} />}
             </div>
 
             <Group label={`أوردرات مفتوحة${awaiting ? ` · ${awaiting} مستني اعتمادك` : ''}`} heading>
                 {pending.length === 0
                     ? <p className="of-sub">مفيش أوردرات مفتوحة. اختار روم، دوس على الـCEO، واكتب «عايز مني إيه؟».</p>
-                    : <div className="of-orders">{[...pending].sort((a, b) => (a.status === 'running' ? 1 : 0) - (b.status === 'running' ? 1 : 0) || b.at - a.at).map((o) => <OrderCard key={o.id} order={o} onApprovePlan={approvePlan} onApproveDelivery={approveDelivery} />)}</div>}
+                    : <div className="of-orders">{[...pending].sort((a, b) => (a.status === 'running' ? 1 : 0) - (b.status === 'running' ? 1 : 0) || b.at - a.at).map((o) => <OrderCard key={o.id} view={o} bridgeNote={bridgeNote} onApprovePlan={approvePlan} onApproveDelivery={approveDelivery} onToReal={toReal} />)}</div>}
             </Group>
 
             {closed.length > 0 && <Group label={`أوردرات مقفولة · ${closed.length}`}>
-                <div className="of-orders">{[...closed].sort((a, b) => (b.closedAt || 0) - (a.closedAt || 0)).map((o) => <OrderCard key={o.id} order={o} onApprovePlan={approvePlan} onApproveDelivery={approveDelivery} />)}</div>
+                <div className="of-orders">{[...closed].sort((a, b) => (b.closedAt || 0) - (a.closedAt || 0)).map((o) => <OrderCard key={o.id} view={o} bridgeNote={bridgeNote} onApprovePlan={approvePlan} onApproveDelivery={approveDelivery} onToReal={toReal} />)}</div>
             </Group>}
 
             <Group label="إزاي الأوردر بيمشي" heading>
                 <ul className="of-flow">
                     <li><div className="of-flow-h"><strong>١</strong><span>تدوس على الـCEO وتكتب الأوردر (ومعاه مرفقات لو عايز).</span></div></li>
-                    <li><div className="of-flow-h"><strong>٢</strong><span>الـCEO يرد بخطة مكتوبة: «التعيينات المطلوبة» بالأسماء والمسميات، و«خطوات التنفيذ».</span></div></li>
-                    <li><div className="of-flow-h"><strong>٣</strong><span>انت تعتمد الخطة → الموظفين الجدد يتعيّنوا ويظهروا جوه الروم، والتنفيذ يبدأ.</span></div></li>
-                    <li><div className="of-flow-h"><strong>٤</strong><span>لما التنفيذ يخلص يعرض عليك النتيجة → انت تعتمد الاستلام → الأوردر يتقفل.</span></div></li>
+                    <li><div className="of-flow-h"><strong>٢</strong><span>الأوردر بيتحفظ في Supabase، ووكيل Instinct بيقراه ويكتب خطة حقيقية: «التعيينات المطلوبة» و«خطوات التنفيذ».</span></div></li>
+                    <li><div className="of-flow-h"><strong>٣</strong><span>انت تعتمد الخطة → الموظفين الجدد يتعيّنوا ويظهروا جوه الروم، والتنفيذ يبدأ على الجسر.</span></div></li>
+                    <li><div className="of-flow-h"><strong>٤</strong><span>لما التنفيذ يخلص يعرض عليك النتيجة الحقيقية → انت تعتمد الاستلام → الأوردر يتقفل.</span></div></li>
                 </ul>
                 <Callout title="طبقة الخدمات المشتركة">{'مكاتب مشتركة (تصميم، محتوى) لكل الشركات: كل مكتب له COO بيعيّن فريقه، والشركات تطلب منه بدل ما تعيّن نفس التخصص جواها.'}</Callout>
             </Group>
 
-            <Closing>نسخة عرض للهيكل: رومات isometric، CEO لكل مكتب، تعيين عند الحاجة، أوردر ومرفقات واعتماد. مفيش وكيل بينفّذ فعلاً في النسخة دي.</Closing>
+            <Closing>النسخة دي مربوطة بجسر حقيقي: العقل اللي بيكتب الخطة وينفّذ هو Instinct، والواجهة بتعرض اللي حصل فعلاً. أي أوردر مكتوب عليه «محاكاة قديمة» جه من النسخة اللي كانت بتعدّ ١٢ ثانية وتقول «تم».</Closing>
         </div>
     </FileCard>;
 }

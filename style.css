@@ -125,3 +125,25 @@ body { background: #f4f2ee; }
 .of-hires li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; padding: 8px 0; border-top: 1px dashed var(--ds-hairline); font-size: 13px; }
 .of-hire-role { color: #3d3934; font-size: 12px; }
 .of-bio { flex-basis: 100%; color: var(--ds-ink-2); font-size: 12px; line-height: 1.5; }
+
+/* ===== الجسر: حالة الاتصال بوكيل Instinct ===== */
+.of-bridge { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px; border-radius: 12px; border: 1px dashed #d8cfc0; background: #fbf9f4; font-size: 12.5px; color: var(--ds-ink-2); margin: 0 0 10px; }
+.of-bridge strong { color: var(--ds-ink); font-size: 12.5px; }
+.of-bridge-dot { width: 9px; height: 9px; border-radius: 50%; background: #c9a227; flex: none; }
+.of-bridge.is-on { border-style: solid; border-color: #b9d8c8; background: #f4faf6; }
+.of-bridge.is-on .of-bridge-dot { background: #2f9e6f; animation: of-pulse 1.6s infinite; }
+
+/* ===== شارات حقيقي/محاكاة ===== */
+.of-badges { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 2px; }
+.of-badge { display: inline-flex; align-items: center; padding: 2px 9px; border-radius: 9px; font-size: 11.5px; font-weight: 700; background: #f1eee8; color: #5d574f; border: 1px solid #e6e1d8; }
+.of-badge.is-real { background: #e2f2ea; color: #1f5a45; border-color: #b9d8c8; }
+.of-badge.is-sim { background: #fdf0d2; color: #8a5a00; border-color: #ecd39a; }
+.of-src { font-style: normal; font-weight: 400; font-size: 11.5px; color: #1f5a45; margin-inline-start: 8px; }
+.of-src.is-sim { color: #8a5a00; }
+
+/* ===== سجل اللي حصل فعلاً ===== */
+.of-trace { list-style: none; margin: 0 0 6px; padding: 0; }
+.of-trace li { display: flex; gap: 8px; font-size: 12.5px; line-height: 1.6; color: #3d3934; padding: 3px 0; border-top: 1px dashed var(--ds-hairline); }
+.of-trace li span { flex: none; color: var(--ds-ink-2); font-variant-numeric: tabular-nums; }
+.of-err { margin: 6px 0; padding: 8px 10px; border-radius: 9px; background: #fbe9e9; border: 1px solid #efc4c4; color: #8f2222; font-size: 12.5px; line-height: 1.6; }
+.of-result-link { color: #1f5a45; font-weight: 700; text-decoration: underline; }
