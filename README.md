@@ -1,29 +1,34 @@
-# Agents office (live top-down HQ)
+# مكتب الوكلاء (Agents office) — نسخة عربية RTL
 
-A page showing your AI agents as a small isometric office, one room per business (Bank & Portfolio, GFOS, Korean Red Root, Boslah). Each room has a CEO (gold star) who takes your orders and hands them to the team. Tap a person to see their tasks. Pan, zoom and pinch work on phone and desktop.
+صفحة واحدة عربي RTL: كل business له روم isometric لوحده (صورة بعمق وظلال وأثاث وناس)، وجواه الـCEO بس في الأول. تدوس على الـCEO تفتح لوحته («عايز مني إيه؟»)، تكتب الأوردر (ومعاه مرفقات)، الـCEO يوزّعه، ولو محتاج تخصص بيطلب تعيين، والطلب بيفضل «بانتظار اعتمادك» لحد ما تعتمده.
 
-## Files (flat on purpose)
-GitHub's web upload works best with a flat folder, so everything sits in one folder with no subfolders.
-- main.tsx: entry point.
-- App.tsx: the page (header, "Updated x min ago", selected card, tasks, briefing, questions, order box, hire request, add office).
-- scene.tsx: the isometric office drawing.
-- data.ts: rooms, people and roles (the fixed setup).
-- style.css: styles.
-- link-preview.jpg: the image used for the link preview.
-- REFRESH.md: the 15-minute data refresh procedure.
-Note: this page is built for the Instinct Files runtime (it imports from "@instinct/files"). It does not run standalone with plain npm. To use it elsewhere you would replace those hooks.
+## الملفات
+- `App.tsx`: الصفحة (رومات، هوت سبوتس، لوحة الـCEO/الموظف، الأوردرات والاعتماد، المكاتب المشتركة).
+- `data.ts`: الرومات والـCEOs والمرشحين للتعيين ومواضع الهوت سبوتس وأعمال كل شخص. كل حاجة تتعير من هنا من غير لمس الكود.
+- `public/rooms/*.jpg`: صور الرومات (٧ رومات: ٥ شركات + مكتبين مشتركين).
+- `style.css`: التنسيقات (RTL، اللوحات، الهوت سبوتس، الموبايل).
+- `instinct-files-shim.tsx/.css`: بديل `@instinct/files` للبناء المستقل.
+- `main.tsx`, `index.html`, `vite.config.mjs`, `package.json`: التشغيل والبناء.
+- `.github/workflows/deploy.yml`: النشر على GitHub Pages.
 
-## How it works
-- The fixed layout (rooms, people, roles) lives in data.ts.
-- The changing data lives in the File's data, not in code: collection "agent-tasks" (one node per agent, props: tasks[], and for CEOs briefing and questions) and collection "feed-meta" (one node "meta" with the last-updated time).
-- The page reads them live, so changing the data needs no rebuild.
-- Owner-only controls (Order box on each CEO, Add office, hire approve/decline) show only for the File owner.
-- The Order box wakes your agent with {type, office, ceoId, ceo, text} only when you click Send.
+## إزاي تزوّد/تعدّل روم
+كل روم في `data.ts`: `image` (صورة الروما)، `accent` (لون البراند)، `ceoAt` و `slots` (مواضع الناس كنسبة من الصورة)، `ceo`، و`pool` (المرشحين اللي الـCEO يطلب تعيينهم). تغيير الصورة أو الأثاث أو الستايل = صورة جديدة + تعديل المواضع، من غير أي تغيير في كود الصفحة. المكاتب المشتركة نفس الشكل مع `shared: true`.
 
-## How data is refreshed
-A scheduled agent reads your Google Sheets every 15 minutes and rewrites the nodes that changed, then updates "meta". Full steps are in REFRESH.md. Privacy rule: no client names or amounts, no customer names, phones or addresses ever go on the page.
+## التشغيل
+```
+npm install
+npm run dev     # محلي
+npm run build   # dist/
+```
+البناء المستقل بيستخدم الصور من `public/rooms` بمسارات نسبية.
 
-## Real vs placeholder
-Tasks tagged "demo" (for example the hire candidate) are placeholders. Everything else comes from your sheets, chat or notes.
+## ملاحظات
+- مفيش تنفيذ حقيقي من الوكلاء في النسخة دي: الأوردر والتعيين والاعتماد بيتحفظوا في متصفح المستخدم (`localStorage`) للعرض.
+- المرفقات بتتسجّل بالاسم والحجم جوه الأوردر (الملف نفسه مش بيترفع في النسخة دي).
+- الصور مولّدة للعرض ومش فيها أي بيانات حقيقية.
 
-This package contains no private data.
+## التحديث اللحظي (Supabase)
+- كل الحالة (أوردرات + تعيينات) في صف واحد: جدول `state`، `id=1`، عمود `data` من نوع jsonb.
+- `store.ts` بيكتب على Supabase فورًا مع أي تغيير، وبيسحب كل ٠.٩ ثانية، وبيزامن بين تابات نفس المتصفح بـBroadcastChannel، وبيحفظ محليًا كنسخة احتياطية لو النت قطع.
+- المفاتيح بتتحط وقت البناء: `VITE_SUPABASE_URL` و`VITE_SUPABASE_ANON_KEY` (أو القيم الافتراضية جوه `store.ts` عشان GitHub Pages يشتغل من غير secrets).
+- مؤشر في الصفحة: «متصل · آخر تحديث قبل X ثانية».
