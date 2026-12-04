@@ -12,7 +12,7 @@ export const SUPABASE_KEY: string = ENV.VITE_SUPABASE_ANON_KEY || 'eyJhbGciOiJIU
 
 const LS = 'agents-office:state.v4';
 const CH = 'agents-office-state';
-const POLL_MS = 900;
+const POLL_MS = 420;
 
 // الصف ١ = حالة الواجهة (بتملكها الصفحة). الصف ٢ = الجسر (بيملكه وكيل Instinct).
 const BRIDGE_ROW = 2;
@@ -25,6 +25,8 @@ const headers = () => ({ apikey: SUPABASE_KEY, Authorization: 'Bearer ' + SUPABA
    إنشاء أوردر (plan_request)، اعتماد الخطة (exec_request)، اعتماد الاستلام (closed).
    وكيل Instinct هو اللي بيكتب الخطة والنتيجة والـheartbeat.
    الفصل ده مقصود: الوكيل عمره ما بيكتب حالة الواجهة، فمستحيل يمسح أوردراتك. */
+
+export type PlanMode = 'regenerate' | 'modify' | 'alternative' | 'accumulate';
 
 export type JobStage = 'plan_request' | 'plan_ready' | 'plan_change_request' | 'exec_request' | 'executing' | 'result_ready' | 'closed' | 'canceled' | 'error';
 
@@ -56,6 +58,7 @@ export type Job = {
     canceledAt?: number;
     confirmedAt?: number;
     changeNotes?: { at: number; note: string }[];
+    planMode?: PlanMode;
     updatedAt?: number;
 };
 
