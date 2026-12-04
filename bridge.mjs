@@ -72,7 +72,7 @@ async function writeBridge(mutate, { retries = 6 } = {}) {
 
 const trace = (job, text) => { job.trace = [...(job.trace || []), { at: Date.now(), text }].slice(-40); return job; };
 const pendingJobs = (data) => Object.values(data.jobs || {})
-    .filter((j) => j && j.id && (j.stage === 'plan_request' || j.stage === 'exec_request'))
+    .filter((j) => j && j.id && (j.stage === 'plan_request' || j.stage === 'plan_change_request' || j.stage === 'exec_request'))
     .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
 
 async function heartbeat(extra = {}) {
@@ -96,7 +96,7 @@ async function cmdPoll(argv) {
                 pendingCount: pending.length, pending,
                 jobs: Object.fromEntries(Object.values(data.jobs || {}).map((j) => [j.id, { stage: j.stage, roomName: j.roomName, updatedAt: j.updatedAt }])),
                 hint: pending.length
-                    ? 'اقرا كل job: لو stage=plan_request اكتب خطة بـ plan، ولو stage=exec_request نفّذ الشغل واكتب النتيجة بـ result.'
+                    ? 'اقرا كل job: plan_request = اكتب خطة بـ plan · plan_change_request = المستخدم طالب تعديل، اقرا changeNotes واكتب خطة معدّلة بـ plan (واذكر سبب التعديل) · exec_request = نفّذ الشغل واكتب النتيجة بـ result.'
                     : 'مفيش شغل مستني. سجّل النبضة واقفل من غير تقرير.',
             });
             return;
@@ -134,11 +134,16 @@ async function cmdPlan(argv) {
         const job = d.jobs[id];
         if (!job) throw new Error('مفيش أوردر بالمعرّف ' + id + ' على الجسر');
         if (job.stage === 'closed') throw new Error('الأوردر ' + id + ' مقفول — مينفعش تكتبله خطة');
+        if (job.stage === 'canceled') throw new Error('الأوردر ' + id + ' ملغي — مينفعش تكتبله خطة');
         job.plan = clean;
         job.planAt = Date.now();
         job.stage = 'plan_ready';
         job.error = undefined;
-        trace(job, 'Instinct كتب الخطة (' + clean.steps.length + ' خطوة' + (clean.hires.length ? ' · تعيين ' + clean.hires.length : '') + ')');
+        const revising = job.stage === 'plan_change_request';
+        const lastNote = Array.isArray(job.changeNotes) && job.changeNotes.length ? job.changeNotes[job.changeNotes.length - 1].note : '';
+        trace(job, revising
+            ? 'Instinct عدّل الخطة بناءً على طلبك: ' + (lastNote || '(من غير ملاحظة)') + ' — الخطة الجديدة ' + clean.steps.length + ' خطوة'
+            : 'Instinct كتب الخطة (' + clean.steps.length + ' خطوة' + (clean.hires.length ? ' · تعيين ' + clean.hires.length : '') + ')');
         return d;
     });
     out({ ok: true, id, stage: 'plan_ready', steps: clean.steps.length, hires: clean.hires.length, bridgeHeartbeat: data.heartbeat });
@@ -173,6 +178,7 @@ async function cmdResult(argv) {
         const job = d.jobs[id];
         if (!job) throw new Error('مفيش أوردر بالمعرّف ' + id);
         if (job.stage === 'closed') throw new Error('الأوردر ' + id + ' مقفول');
+        if (job.stage === 'canceled') throw new Error('الأوردر ' + id + ' ملغي');
         job.result = clean;
         job.resultAt = Date.now();
         job.stage = 'result_ready';
