@@ -53,13 +53,14 @@ export function useOfficeState() {
     ref.current = state;
     const busy = useRef(false);
 
-    const set = (next: OfficeState) => {
-        setState(next);
-        ref.current = next;
-        writeLocal(next);
-        try { new BroadcastChannel(CH).postMessage(next); } catch { /* unsupported */ }
+    const set = (next: OfficeState | ((prev: OfficeState) => OfficeState)) => {
+        const value = typeof next === 'function' ? (next as (p: OfficeState) => OfficeState)(ref.current) : next;
+        setState(value);
+        ref.current = value;
+        writeLocal(value);
+        try { new BroadcastChannel(CH).postMessage(value); } catch { /* unsupported */ }
         setMeta((m) => ({ ...m, lastWrite: Date.now() }));
-        void writeCloud(next).then((ok) => setMeta((m) => ({ ...m, online: ok ? true : m.online }))).catch(() => {});
+        void writeCloud(value).then((ok) => setMeta((m) => ({ ...m, online: ok ? true : m.online }))).catch(() => {});
     };
 
     useEffect(() => {

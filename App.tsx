@@ -3,7 +3,7 @@ import { Callout, Closing, FileCard, Group, Header } from '@instinct/files';
 import { useOfficeState } from './store';
 import { Agent, RoomDef, baseRooms } from './data';
 
-type Hire = { roomId: string; agentId: string; name: string; reason: string; status: 'proposed' | 'approved' };
+type Hire = { roomId: string; agentId: string; name: string; role: string; bio: string; reason: string };
 type SharedReq = { officeId: string; officeName: string; line: string };
 type Attach = { name: string; size: number };
 type Order = {
@@ -12,10 +12,22 @@ type Order = {
     text: string;
     at: number;
     files: Attach[];
-    status: 'hiring' | 'pending' | 'approved';
+    status: 'plan' | 'running' | 'review' | 'closed';
+    plan: string[];
     hires: Hire[];
     shared: SharedReq[];
     assign: { name: string; line: string }[];
+    startedAt?: number;
+    closedAt?: number;
+    result?: string;
+};
+
+const RUN_MS = 12000;
+const STATE_LABEL: Record<Order['status'], string> = {
+    plan: 'خطة بانتظار اعتمادك',
+    running: 'قيد التنفيذ',
+    review: 'التنفيذ جاهز — محتاج اعتماد استلامك',
+    closed: 'مقبول ومقفول',
 };
 
 const SHARED: RoomDef[] = [
@@ -49,7 +61,6 @@ const ALL = [...baseRooms, ...SHARED];
 const byId = (id: string) => ALL.find((r) => r.id === id)!;
 const agentOf = (room: RoomDef, id: string): Agent | null => (room.ceo.id === id ? room.ceo : room.pool.find((a) => a.id === id) || null);
 
-const HIRE_LABEL = { proposed: 'محتاج تعيينك', approved: 'اتعيّن' } as const;
 
 function sizeText(b: number) {
     if (b < 1024) return b + ' بايت';
@@ -70,7 +81,11 @@ function proposeHires(room: RoomDef, text: string, hired: string[]): Hire[] {
     const free = room.pool.filter((a) => !hired.includes(a.id));
     const hit = free.filter((a) => (a.keys || []).some((k) => text.includes(k)));
     const pick = hit.length ? hit : free.slice(0, 2);
-    return pick.map((a) => ({ roomId: room.id, agentId: a.id, name: a.name, reason: `الأوردر ده محتاج حد شغال في ${a.handles}`, status: 'proposed' as const }));
+    return pick.map((a) => ({
+        roomId: room.id, agentId: a.id, name: a.name, role: a.role,
+        bio: `${a.handles}${a.past && a.past[0] ? ' · آخر شغل: ' + a.past[0].title : ''}`,
+        reason: `الأوردر ده محتاج حد شغال في ${a.handles}`,
+    }));
 }
 
 // لو الأوردر محتاج تخصص من مكتب مشترك، الـCEO بيطلبه من المكتب بدل ما يعيّن جواه
@@ -81,43 +96,81 @@ function sharedFor(text: string): SharedReq[] {
     return out;
 }
 
+function buildPlan(room: RoomDef, hires: Hire[], shared: SharedReq[], assign: { name: string; line: string }[]): string[] {
+    const steps = [`${room.ceo.name} يراجع الطلب ويحدّد اللي محتاجه بالظبط`];
+    if (hires.length) steps.push(`تعيين ${hires.map((h) => h.name).join('، ')} قبل التنفيذ`);
+    if (shared.length) steps.push(`${shared.map((sh) => sh.officeName).join(' و ')} ينفّذ الجزء بتاعه ويسلّمه للـCEO`);
+    if (assign.length) steps.push(`توزيع الشغل على ${assign.map((a) => a.name).join('، ')}`);
+    steps.push('مراجعة النتيجة والتأكد إنها مطابقة للطلب');
+    steps.push('تسليمك النتيجة عشان تعتمد الاستلام');
+    return steps;
+}
+
+function buildResult(order: Order, room: RoomDef): string {
+    const names = [...order.assign.map((a) => a.name), ...order.hires.map((h) => h.name)];
+    const short = order.text.length > 90 ? order.text.slice(0, 90) + '…' : order.text;
+    return `${room.ceo.name} سلّم: «${short}» — اتنفّذ${names.length ? ' بواسطة ' + names.join('، ') : ''}${order.files.length ? '، و' + order.files.length + ' مرفق اتراجع' : ''}. النتيجة جاهزة لاعتماد استلامك.`;
+}
+
 function Avatar({ name, accent, size = 34 }: { name: string; accent: string; size?: number }) {
     return <span className="of-av" style={{ width: size, height: size, background: accent, fontSize: size * 0.38 }}>{initials(name)}</span>;
 }
 
-function OrderCard({ order, onApproveHire, onApprove }: { order: Order; onApproveHire: (o: Order, h: Hire) => void; onApprove: (o: Order) => void }) {
+function OrderCard({ order, onApprovePlan, onApproveDelivery }: { order: Order; onApprovePlan: (o: Order) => void; onApproveDelivery: (o: Order) => void }) {
     const room = byId(order.roomId);
-    const pendingHires = order.hires.filter((h) => h.status === 'proposed');
-    const label = order.status === 'approved' ? 'معتمد منك' : pendingHires.length ? `محتاج موافقتك على ${pendingHires.length} تعيين` : 'بانتظار اعتمادك';
-    return <div className={'of-order-card' + (order.status === 'approved' ? ' is-approved' : '')}>
+    const st = order.status;
+    return <div className={'of-order-card is-' + st}>
         <div className="of-order-top">
             <span className="of-sw" style={{ background: room.accent }} />
             <strong>{room.name}</strong>
             <span className="of-order-time">{timeText(order.at)}</span>
-            <span className={'of-pill-st ' + (order.status === 'approved' ? 'is-approved' : order.status === 'hiring' ? 'is-hiring' : 'is-pending')}>{label}</span>
+            <span className={'of-pill-st is-' + st}>{STATE_LABEL[st]}</span>
         </div>
         <p className="of-order-text">{order.text}</p>
         {order.files.length > 0 && <div className="of-files">{order.files.map((f, i) => <span className="of-file" key={i}><span className="of-file-n">{f.name}</span><span className="of-file-s">{sizeText(f.size)}</span></span>)}</div>}
-        <p className="of-order-sub">{room.ceo.name} وزّع الأوردر كده:</p>
-        <ul className="of-assign">
-            {order.assign.map((a, i) => <li key={'a' + i}><strong>{a.name}</strong><span>{a.line}</span></li>)}
-            {order.hires.map((h) => <li key={h.agentId} className={h.status === 'approved' ? 'is-ok' : 'is-wait'}>
-                <strong>{h.name}</strong><span>{h.reason}</span>
-                {h.status === 'proposed'
-                    ? <button type="button" className="of-mini" onClick={() => onApproveHire(order, h)}>اعتمد التعيين</button>
-                    : <em className="of-ok">{HIRE_LABEL.approved}</em>}
-            </li>)}
-            {order.shared.map((s) => <li key={s.officeId} className="is-shared"><strong>{s.officeName}</strong><span>{s.line}</span><em className="of-tag">مكتب مشترك</em></li>)}
-        </ul>
-        {order.status !== 'approved' && <button type="button" className="of-approve" disabled={pendingHires.length > 0} onClick={() => onApprove(order)}>
-            {pendingHires.length > 0 ? 'اعتمد التعيينات الأول' : 'اعتمد الطلب'}
-        </button>}
-        {order.status === 'approved' && <p className="of-order-sub">اتعتمد. النسخة دي عرض للهيكل — مفيش وكيل بينفّذ فعلاً لسه.</p>}
+
+        <h5 className="of-h5">خطوات التنفيذ</h5>
+        <ol className="of-plan">{order.plan.map((step, i) => <li key={i}>{step}</li>)}</ol>
+
+        {order.hires.length > 0 && <>
+            <h5 className="of-h5">التعيينات المطلوبة ({order.hires.length})</h5>
+            <ul className="of-hires">
+                {order.hires.map((h) => <li key={h.agentId}>
+                    <strong>{h.name}</strong>
+                    <span className="of-hire-role">{h.role}</span>
+                    <span className="of-bio">{h.bio}</span>
+                </li>)}
+            </ul>
+        </>}
+        {order.shared.length > 0 && <ul className="of-assign">
+            {order.shared.map((sh) => <li key={sh.officeId} className="is-shared"><strong>{sh.officeName}</strong><span>{sh.line}</span><em className="of-tag">مكتب مشترك</em></li>)}
+        </ul>}
+
+        {st === 'plan' && <div className="of-act">
+            <button type="button" className="of-approve" onClick={() => onApprovePlan(order)}>اعتمد الخطة وابدأ التنفيذ</button>
+            <span className="of-sub">بالاعتماد ده بيتعيّن الموظفون المطلوبين ويبدأ التنفيذ. اعتماد الاستلام حاجة تانية خالص.</span>
+        </div>}
+
+        {st === 'running' && <div className="of-act">
+            <span className="of-running"><span className="of-spin" />الـCEO والفريق بينفّذوا الخطة… هيعرضوا النتيجة عليك لما تخلص.</span>
+        </div>}
+
+        {st === 'review' && <div className="of-act">
+            <h5 className="of-h5">النتيجة</h5>
+            <p className="of-result">{order.result}</p>
+            <button type="button" className="of-approve is-dark" onClick={() => onApproveDelivery(order)}>اعتمد الاستلام واقفل الأوردر</button>
+        </div>}
+
+        {st === 'closed' && <div className="of-act">
+            <h5 className="of-h5">النتيجة المسلّمة</h5>
+            <p className="of-result">{order.result}</p>
+            <p className="of-sub">مقبول ومقفول{order.closedAt ? ' · ' + timeText(order.closedAt) : ''}. مفيش حاجة مفتوحة على الأوردر ده.</p>
+        </div>}
     </div>;
 }
 
-function PersonPanel({ room, agent, orders, hired, onClose, onCreate, onApproveHire, onApprove }:
-    { room: RoomDef; agent: Agent; orders: Order[]; hired: string[]; onClose: () => void; onCreate: (text: string, files: Attach[]) => void; onApproveHire: (o: Order, h: Hire) => void; onApprove: (o: Order) => void }) {
+function PersonPanel({ room, agent, orders, hired, onClose, onCreate, onApprovePlan, onApproveDelivery }:
+    { room: RoomDef; agent: Agent; orders: Order[]; hired: string[]; onClose: () => void; onCreate: (text: string, files: Attach[]) => void; onApprovePlan: (o: Order) => void; onApproveDelivery: (o: Order) => void }) {
     const isCeo = agent.id === room.ceo.id;
     const [text, setText] = useState('');
     const [files, setFiles] = useState<Attach[]>([]);
@@ -159,7 +212,7 @@ function PersonPanel({ room, agent, orders, hired, onClose, onCreate, onApproveH
             <p className="of-sub">الـCEO بيقسّمه على اللي تحته، ولو الطلب محتاج تخصص بيطلب تعيينه، والطلب بيفضل «بانتظار اعتمادك» لحد ما تعتمده.</p>
             {list.length > 0 && <>
                 <h4 className="of-h">{room.shared ? 'طلبات جاية من الشركات' : 'طلبات المكتب'} ({list.length})</h4>
-                {list.map((o) => <OrderCard key={o.id} order={o} onApproveHire={onApproveHire} onApprove={onApprove} />)}
+                {list.map((o) => <OrderCard key={o.id} order={o} onApprovePlan={onApprovePlan} onApproveDelivery={onApproveDelivery} />)}
             </>}
             <h4 className="of-h">{room.shared ? 'فريقه' : 'اللي اتعيّن جواه'} ({hired.length})</h4>
             {hired.length === 0
@@ -180,15 +233,18 @@ export function App() {
     useEffect(() => { const t = setInterval(() => setBeat((v) => v + 1), 1000); return () => clearInterval(t); }, []);
     const orders = state.orders as Order[];
     const hiredMap = state.hired as Record<string, string[]>;
-    const setOrders = (next: Order[]) => setState({ ...state, orders: next });
-    const setHiredMap = (next: Record<string, string[]>) => setState({ ...state, hired: next });
+    const setOrders = (next: Order[]) => setState((prev: any) => ({ ...prev, orders: next }));
     const [sel, setSel] = useState<{ roomId: string; agentId: string } | null>(null);
     const [roomId, setRoomId] = useState(baseRooms[0].id);
 
     const room = byId(roomId);
     const hired = hiredMap[room.id] || [];
     const hiredAll = (id: string) => hiredMap[id] || [];
-    const pending = orders.filter((o) => o.status !== 'approved');
+    const planN = orders.filter((o) => o.status === 'plan').length;
+    const reviewN = orders.filter((o) => o.status === 'review').length;
+    const awaiting = planN + reviewN;
+    const pending = orders.filter((o) => o.status !== 'closed');
+    const closed = orders.filter((o) => o.status === 'closed');
     const pendingByRoom = useMemo(() => pending.reduce((m, o) => {
         const ids = [o.roomId, ...o.shared.map((s) => s.officeId)];
         ids.forEach((id) => { m[id] = (m[id] || 0) + 1; });
@@ -202,19 +258,36 @@ export function App() {
         const assign = r.pool.filter((a) => already.includes(a.id)).slice(0, 3).map((a) => ({ name: a.name, line: a.handles }));
         const o: Order = {
             id: 'o-' + Date.now().toString(36), roomId: r.id, text, at: Date.now(), files,
-            status: hires.length ? 'hiring' : 'pending', hires, shared, assign,
+            status: 'plan', plan: buildPlan(r, hires, shared, assign), hires, shared, assign,
         };
-        setOrders([o, ...orders]);
+        setState((prev: any) => ({ ...prev, orders: [o, ...prev.orders] }));
     };
-    const approveHire = (o: Order, h: Hire) => {
-        setHiredMap({ ...hiredMap, [h.roomId]: [...(hiredAll(h.roomId)), h.agentId] });
-        setOrders(orders.map((x) => {
-            if (x.id !== o.id) return x;
-            const hires = x.hires.map((k) => (k.agentId === h.agentId ? { ...k, status: 'approved' as const } : k));
-            return { ...x, hires, status: hires.every((k) => k.status === 'approved') ? 'pending' as const : x.status };
-        }));
+    // اعتماد الخطة: بيعيّن الموظفين ويحوّل الأوردر لـ«قيد التنفيذ» في نفس التحديث
+    const approvePlan = (o: Order) => {
+        const fresh = o.hires.map((h) => h.agentId);
+        setState((prev: any) => {
+            const have: string[] = prev.hired?.[o.roomId] || [];
+            const nextHired = [...have, ...fresh.filter((id) => !have.includes(id))];
+            return {
+                ...prev,
+                hired: { ...prev.hired, [o.roomId]: nextHired },
+                orders: prev.orders.map((x: Order) => (x.id === o.id && x.status === 'plan' ? { ...x, status: 'running' as const, startedAt: Date.now() } : x)),
+            };
+        });
     };
-    const approveOrder = (o: Order) => setOrders(orders.map((x) => (x.id === o.id ? { ...x, status: 'approved' as const } : x)));
+    const approveDelivery = (o: Order) => setState((prev: any) => ({ ...prev, orders: prev.orders.map((x: Order) => (x.id === o.id && x.status === 'review' ? { ...x, status: 'closed' as const, closedAt: Date.now() } : x)) }));
+
+    useEffect(() => {
+        const t = setInterval(() => {
+            const now = Date.now();
+            const due = orders.some((o) => o.status === 'running' && o.startedAt && now - o.startedAt > RUN_MS);
+            if (!due) return;
+            setState((prev: any) => ({ ...prev, orders: prev.orders.map((o: Order) => (o.status === 'running' && o.startedAt && now - o.startedAt > RUN_MS
+                ? { ...o, status: 'review' as const, result: buildResult(o, byId(o.roomId)) }
+                : o)) }));
+        }, 2000);
+        return () => clearInterval(t);
+    }, [orders]);
 
     const people = [{ agent: room.ceo, at: room.ceoAt, isCeo: true }, ...hired.map((id, i) => ({ agent: room.pool.find((a) => a.id === id)!, at: room.slots[i % room.slots.length], isCeo: false }))].filter((p) => p.agent);
     const selected = sel && sel.roomId === room.id ? agentOf(room, sel.agentId) : null;
@@ -222,7 +295,7 @@ export function App() {
 
     return <FileCard>
         <div dir="rtl" className="of-root">
-            <Header title="مكتب الوكلاء" fact={`${companies.length} شركات · ${shared.length} مكاتب مشتركة · ${pending.length} طلب بانتظار اعتمادك`}
+            <Header title="مكتب الوكلاء" fact={`${companies.length} شركات · ${shared.length} مكاتب مشتركة · ${awaiting} مستني اعتمادك (${planN} خطة · ${reviewN} استلام)`}
                 intro="كل business له روم لوحده بشكل isometric، جواه الـCEO بس في الأول. تدوس على الـCEO، تكتب «عايز مني إيه؟» وتبعت الأوردر، وهو يوزّعه ولو محتاج تخصص بيطلب تعيينه — ومفيش حاجة بتتعتمد غير لما تعتمدها." />
 
             <div className={'of-sync' + (sync.online ? ' is-on' : '')}>
@@ -256,21 +329,25 @@ export function App() {
                 </button>)}
                 {hired.length === 0 && <div className="of-empty">الروم فيها الـCEO بس. ابدأ بأوردر وهو هيطلب تعيين اللي ناقص.</div>}
                 {selected && <PersonPanel room={room} agent={selected} orders={orders} hired={hired} onClose={() => setSel(null)}
-                    onCreate={(t, f) => createOrder(room, t, f)} onApproveHire={approveHire} onApprove={approveOrder} />}
+                    onCreate={(t, f) => createOrder(room, t, f)} onApprovePlan={approvePlan} onApproveDelivery={approveDelivery} />}
             </div>
 
-            <Group label="طلبات بانتظار اعتمادك" heading>
+            <Group label={`أوردرات مفتوحة${awaiting ? ` · ${awaiting} مستني اعتمادك` : ''}`} heading>
                 {pending.length === 0
-                    ? <p className="of-sub">مفيش طلبات دلوقتي. اختار روم، دوس على الـCEO، واكتب «عايز مني إيه؟».</p>
-                    : <div className="of-orders">{pending.map((o) => <OrderCard key={o.id} order={o} onApproveHire={approveHire} onApprove={approveOrder} />)}</div>}
+                    ? <p className="of-sub">مفيش أوردرات مفتوحة. اختار روم، دوس على الـCEO، واكتب «عايز مني إيه؟».</p>
+                    : <div className="of-orders">{[...pending].sort((a, b) => (a.status === 'running' ? 1 : 0) - (b.status === 'running' ? 1 : 0) || b.at - a.at).map((o) => <OrderCard key={o.id} order={o} onApprovePlan={approvePlan} onApproveDelivery={approveDelivery} />)}</div>}
             </Group>
+
+            {closed.length > 0 && <Group label={`أوردرات مقفولة · ${closed.length}`}>
+                <div className="of-orders">{[...closed].sort((a, b) => (b.closedAt || 0) - (a.closedAt || 0)).map((o) => <OrderCard key={o.id} order={o} onApprovePlan={approvePlan} onApproveDelivery={approveDelivery} />)}</div>
+            </Group>}
 
             <Group label="إزاي الأوردر بيمشي" heading>
                 <ul className="of-flow">
                     <li><div className="of-flow-h"><strong>١</strong><span>تدوس على الـCEO وتكتب الأوردر (ومعاه مرفقات لو عايز).</span></div></li>
-                    <li><div className="of-flow-h"><strong>٢</strong><span>الـCEO يوزّعه على اللي تحته. لو محتاج تخصص، يعرض «محتاج أعيّن حد شغال في كذا» بسبب الأوردر.</span></div></li>
-                    <li><div className="of-flow-h"><strong>٣</strong><span>انت تعتمد التعيين، فالشخص يظهر جوه الروما وياخد مهامه.</span></div></li>
-                    <li><div className="of-flow-h"><strong>٤</strong><span>الطلب يفضل «بانتظار اعتمادك» لحد ما تعتمده، وبعدها بس يبقى معتمد.</span></div></li>
+                    <li><div className="of-flow-h"><strong>٢</strong><span>الـCEO يرد بخطة مكتوبة: «التعيينات المطلوبة» بالأسماء والمسميات، و«خطوات التنفيذ».</span></div></li>
+                    <li><div className="of-flow-h"><strong>٣</strong><span>انت تعتمد الخطة → الموظفين الجدد يتعيّنوا ويظهروا جوه الروم، والتنفيذ يبدأ.</span></div></li>
+                    <li><div className="of-flow-h"><strong>٤</strong><span>لما التنفيذ يخلص يعرض عليك النتيجة → انت تعتمد الاستلام → الأوردر يتقفل.</span></div></li>
                 </ul>
                 <Callout title="طبقة الخدمات المشتركة">{'مكاتب مشتركة (تصميم، محتوى) لكل الشركات: كل مكتب له COO بيعيّن فريقه، والشركات تطلب منه بدل ما تعيّن نفس التخصص جواها.'}</Callout>
             </Group>

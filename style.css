@@ -102,3 +102,26 @@ body { background: #f4f2ee; }
 .of-sync-dot { width: 9px; height: 9px; border-radius: 50%; background: #d08a2e; }
 .of-sync.is-on .of-sync-dot { background: #2f9e6f; animation: of-pulse 1.6s infinite; }
 @keyframes of-pulse { 50% { opacity: .35; } }
+/* دورة حياة الأوردر */
+.of-order-card.is-plan { border-color: #e0b45a; background: #fffdf7; }
+.of-order-card.is-running { border-color: #9dc0e0; background: #f8fbff; }
+.of-order-card.is-review { border-color: #7fbfa3; background: #f6fcf9; }
+.of-order-card.is-closed { border-color: #cfd8d2; background: #f7f8f7; }
+.of-pill-st.is-plan { background: #fdf0d2; color: #8a5a00; }
+.of-pill-st.is-running { background: #dce8f5; color: #1f4a72; }
+.of-pill-st.is-review { background: #d9ebe5; color: #1f5a45; }
+.of-pill-st.is-closed { background: #e7e9e8; color: #4a504c; }
+.of-h5 { margin: 12px 0 4px; font-size: 13px; font-weight: 700; color: var(--ds-ink); }
+.of-plan { margin: 0 0 6px; padding-inline-start: 20px; }
+.of-plan li { font-size: 13px; line-height: 1.7; color: #3d3934; }
+.of-act { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+.of-result { margin: 2px 0 8px; font-size: 13px; line-height: 1.7; background: #fff; border: 1px dashed var(--ds-hairline); border-radius: 10px; padding: 10px 12px; }
+.of-running { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: #1f4a72; }
+.of-spin { width: 13px; height: 13px; border-radius: 50%; border: 2px solid #9dc0e0; border-top-color: #1f4a72; animation: of-rot 1s linear infinite; }
+@keyframes of-rot { to { transform: rotate(360deg); } }
+.of-hire-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; width: 100%; }
+.of-approve.is-dark { background: #251f21; }
+.of-hires { list-style: none; margin: 0 0 6px; padding: 0; }
+.of-hires li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; padding: 8px 0; border-top: 1px dashed var(--ds-hairline); font-size: 13px; }
+.of-hire-role { color: #3d3934; font-size: 12px; }
+.of-bio { flex-basis: 100%; color: var(--ds-ink-2); font-size: 12px; line-height: 1.5; }
