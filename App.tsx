@@ -117,6 +117,7 @@ function stateLabel(v: View) {
     if (v.status === 'closed') return 'مقبول ومقفول';
     if (v.stage === 'error') return 'الجسر وقف — محتاج تدخل';
     if (v.stage === 'result_ready') return 'النتيجة جاهزة — اعتمد الاستلام';
+    if (v.status === 'review') return 'النتيجة جاهزة — اعتمد الاستلام';
     if (v.status === 'running') return v.stage === 'executing' ? 'قيد التنفيذ على الجسر' : 'اعتمدت — مستني الجسر يبدأ';
     if (v.planReal) return 'خطة Instinct جاهزة — اعتمدها';
     return 'بانتظار خطة Instinct';
