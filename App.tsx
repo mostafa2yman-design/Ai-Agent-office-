@@ -284,6 +284,125 @@ function PersonPanel({ room, agent, views, bridgeNote, hired, onClose, onCreate,
     </div>;
 }
 
+
+/* ===================== الحركة الحية =====================
+   كل شخص عنده حركة هادية مستمرة، بسرعة ومسار مختلف (مشتقة من الـid عشان تبقى ثابتة مش عشوائية كل رندر)،
+   واللي بيشتغل فعلًا بيتحرك أسرع وباين عليه إنه شغال. */
+
+function hash01(s: string, salt: number) {
+    let h = 2166136261 ^ salt;
+    for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+    return ((h >>> 0) % 1000) / 1000;
+}
+
+type Live = { busy: boolean; hired: boolean; note: string };
+
+function liveOf(room: RoomDef, agent: Agent, views: View[], hiredIds: string[]): Live {
+    const isCeo = agent.id === room.ceo.id;
+    const short = (t: string) => (t.length > 34 ? t.slice(0, 34) + '…' : t);
+    const inRoom = views.filter((o) => o.roomId === room.id || o.shared.some((s) => s.officeId === room.id));
+    const open = inRoom.filter((o) => o.status === 'plan' || o.status === 'running' || o.status === 'review');
+    if (isCeo) {
+        const running = open.find((o) => o.status === 'running');
+        if (running) return { busy: true, hired: true, note: 'بيدير تنفيذ: ' + short(running.text) };
+        const planning = open.find((o) => o.status === 'plan');
+        if (planning) return { busy: true, hired: true, note: 'بيراجع أوردر جديد: ' + short(planning.text) };
+        const waiting = open.find((o) => o.status === 'review');
+        if (waiting) return { busy: false, hired: true, note: 'مستني اعتمادك على النتيجة' };
+        return { busy: false, hired: true, note: 'مستني أوردر جديد' };
+    }
+    const isHired = hiredIds.includes(agent.id);
+    const mine = open.find((o) => o.hires.some((h) => h.agentId === agent.id) || o.assign.some((a) => a.name === agent.name));
+    if (mine && mine.status === 'running') return { busy: true, hired: isHired, note: 'بيشتغل على: ' + short(mine.text) };
+    if (mine && mine.status === 'review') return { busy: false, hired: isHired, note: 'سلّم شغله — مستني اعتمادك' };
+    if (isHired) return { busy: false, hired: true, note: 'مستني شغل' };
+    return { busy: false, hired: false, note: 'مقعد فاضي — لسه ما اتعيّنش' };
+}
+
+function LiveDot({ name, accent, busy, size = 36, k, range = 14, ceo = false }: { name: string; accent: string; busy: boolean; size?: number; k: string; range?: number; ceo?: boolean }) {
+    const dx = (0.55 + hash01(k, 1) * 0.9) * range;
+    const dy = (0.45 + hash01(k, 2) * 0.8) * range;
+    const dur = 9 + hash01(k, 3) * 8;
+    const delay = -hash01(k, 4) * 14;
+    const style = { '--dx': dx.toFixed(1) + 'px', '--dy': dy.toFixed(1) + 'px', '--dur': dur.toFixed(1) + 's', '--delay': delay.toFixed(1) + 's' } as any;
+    return <span className={'of-live' + (busy ? ' is-busy' : '') + (ceo ? ' is-ceo' : '')} style={style}>
+        <span className="of-live-in">
+            <span className="of-live-dot" style={{ width: size, height: size, background: accent, fontSize: size * 0.36 }}>{initials(name)}</span>
+            {busy && <span className="of-live-ring" style={{ borderColor: accent }} />}
+        </span>
+    </span>;
+}
+
+/* ===================== العرض من فوق ===================== */
+
+function CompanyPlan({ room, views, hired, onPick }: { room: RoomDef; views: View[]; hired: string[]; onPick: (agentId: string) => void }) {
+    const ceoLive = liveOf(room, room.ceo, views, hired);
+    const team = room.pool;
+    return <div className="of-plan">
+        <div className="of-plan-floor">
+            <div className="of-plan-zone is-ceo" style={{ ['--acc' as any]: room.accent }}>
+                <span className="of-plan-l">مكتب الـCEO</span>
+                <button type="button" className="of-plan-person" onClick={() => onPick(room.ceo.id)}>
+                    <LiveDot name={room.ceo.name} accent={room.accent} busy={ceoLive.busy} ceo size={46} k={room.ceo.id} range={26} />
+                    <span className="of-plan-n">{room.ceo.name}</span>
+                    <span className="of-plan-s">{ceoLive.note}</span>
+                </button>
+            </div>
+            <div className="of-plan-zone is-meet">
+                <span className="of-plan-l">الاستقبال والاجتماعات</span>
+                <span className="of-plan-meet">مكان مشترك للاجتماعات وتسليم الشغل بين الأقسام</span>
+            </div>
+            <div className="of-plan-team">
+                {team.map((a) => {
+                    const lv = liveOf(room, a, views, hired);
+                    return <button type="button" key={a.id} disabled={!lv.hired}
+                        className={'of-plan-desk' + (lv.hired ? '' : ' is-empty') + (lv.busy ? ' is-busy' : '')}
+                        onClick={() => lv.hired && onPick(a.id)}>
+                        <span className="of-plan-l">{a.handles}</span>
+                        <span className="of-plan-body">
+                            {lv.hired
+                                ? <LiveDot name={a.name} accent={room.accent} busy={lv.busy} size={38} k={a.id} range={30} />
+                                : <span className="of-plan-vac">مقعد فاضي</span>}
+                            <span className="of-plan-n">{a.name}</span>
+                            <span className="of-plan-s">{lv.note}</span>
+                        </span>
+                    </button>;
+                })}
+            </div>
+            <span className="of-plan-tag">{room.name} — من فوق</span>
+        </div>
+    </div>;
+}
+
+function OfficePlan({ views, hiredMap, onPick }: { views: View[]; hiredMap: Record<string, string[]>; onPick: (roomId: string) => void }) {
+    return <div className="of-plan">
+        <div className="of-office-floor">
+            {ALL.map((r) => {
+                const h = hiredMap[r.id] || [];
+                const open = views.filter((o) => o.status !== 'closed' && (o.roomId === r.id || o.shared.some((s) => s.officeId === r.id)));
+                const lv = liveOf(r, r.ceo, views, h);
+                return <button type="button" key={r.id} className={'of-office-block' + (r.shared ? ' is-shared' : '')} style={{ ['--acc' as any]: r.accent }}
+                    onClick={() => onPick(r.id)}>
+                    <span className="of-office-h"><span className="of-sw" style={{ background: r.accent }} />{r.name}{open.length ? <em>{open.length} شغال</em> : null}</span>
+                    <span className="of-office-people">
+                        <LiveDot name={r.ceo.name} accent={r.accent} busy={lv.busy} ceo size={30} k={r.id + r.ceo.id} range={16} />
+                        {h.slice(0, 4).map((id) => {
+                            const a = r.pool.find((x) => x.id === id);
+                            if (!a) return null;
+                            const al = liveOf(r, a, views, h);
+                            return <LiveDot key={id} name={a.name} accent={r.accent} busy={al.busy} size={24} k={r.id + id} range={14} />;
+                        })}
+                        {h.length > 4 && <span className="of-office-more">+{h.length - 4}</span>}
+                    </span>
+                    <span className="of-office-f">{h.length} موظف · {Math.max(0, r.pool.length - h.length)} مقعد فاضي</span>
+                    <span className="of-office-s">{lv.note}</span>
+                </button>;
+            })}
+            <span className="of-plan-tag">المكتب كله — من فوق</span>
+        </div>
+    </div>;
+}
+
 export function App() {
     const [state, setState, sync] = useOfficeState();
     const [, setBeat] = useState(0);
@@ -293,6 +412,7 @@ export function App() {
     const setOrders = (next: Order[]) => setState((prev: any) => ({ ...prev, orders: next }));
     const [sel, setSel] = useState<{ roomId: string; agentId: string } | null>(null);
     const [roomId, setRoomId] = useState(baseRooms[0].id);
+    const [viewMode, setViewMode] = useState<'room' | 'company' | 'office'>('room');
 
     const bridge = sync.bridge;
     const beatAge = bridge?.heartbeat ? Date.now() - Date.parse(bridge.heartbeat) : null;
@@ -411,17 +531,36 @@ export function App() {
                 </div>
             </div>
 
-            <div className={'of-room' + (room.shared ? ' is-shared' : '')} style={{ ['--room' as any]: room.accent }}>
-                <img className="of-room-img" src={room.image} alt={room.name} draggable={false} />
-                <div className="of-room-tag"><span className="of-sw" style={{ background: room.accent }} />{room.name}<em>{room.desc}</em></div>
-                {people.map((p) => <button type="button" key={p.agent.id}
-                    className={'of-hot' + (p.isCeo ? ' is-ceo' : '') + (sel?.agentId === p.agent.id ? ' is-sel' : '')}
-                    style={{ left: (p.at.x * 100) + '%', top: (p.at.y * 100) + '%' }}
-                    onClick={() => setSel({ roomId: room.id, agentId: p.agent.id })}>
-                    <span className="of-hot-dot" style={{ background: room.accent }}>{initials(p.agent.name)}</span>
-                    <span className="of-hot-name">{p.isCeo ? 'CEO · ' : ''}{p.agent.name}</span>
-                </button>)}
-                {hired.length === 0 && <div className="of-empty">الروم فيها الـCEO بس. ابدأ بأوردر وهو هيطلب تعيين اللي ناقص.</div>}
+            <div className="of-viewtabs">
+                <button type="button" className={'of-viewtab' + (viewMode === 'room' ? ' is-on' : '')} onClick={() => setViewMode('room')}>الروم</button>
+                <button type="button" className={'of-viewtab' + (viewMode === 'company' ? ' is-on' : '')} onClick={() => { setViewMode('company'); setSel(null); }}>الشركة من فوق</button>
+                <button type="button" className={'of-viewtab' + (viewMode === 'office' ? ' is-on' : '')} onClick={() => { setViewMode('office'); setSel(null); }}>المكتب كله</button>
+                <span className="of-viewhint">{viewMode === 'room' ? 'الروم بالمنظور الداخلي — الموظفين بيتحركوا على حسب شغلهم' : viewMode === 'company' ? 'الشركة كلها من فوق: الأقسام والموظفين في مشهد واحد' : 'المكتب كله: كل الشركات والمكاتب المشتركة في مشهد واحد'}</span>
+            </div>
+
+            <div className="of-stage">
+                {viewMode === 'office'
+                    ? <OfficePlan views={views} hiredMap={hiredMap} onPick={(id) => { setRoomId(id); setViewMode('company'); setSel(null); }} />
+                    : viewMode === 'company'
+                        ? <CompanyPlan room={room} views={views} hired={hired} onPick={(agentId) => setSel({ roomId: room.id, agentId })} />
+                        : <div className={'of-room' + (room.shared ? ' is-shared' : '')} style={{ ['--room' as any]: room.accent }}>
+                            <img className="of-room-img" src={room.image} alt={room.name} draggable={false} />
+                            <div className="of-room-tag"><span className="of-sw" style={{ background: room.accent }} />{room.name}<em>{room.desc}</em></div>
+                            {people.map((p) => {
+                                const lv = liveOf(room, p.agent, views, hired);
+                                return <button type="button" key={p.agent.id}
+                                    className={'of-hot' + (p.isCeo ? ' is-ceo' : '') + (sel?.agentId === p.agent.id ? ' is-sel' : '') + (lv.busy ? ' is-busy' : '')}
+                                    style={{ left: (p.at.x * 100) + '%', top: (p.at.y * 100) + '%' }}
+                                    title={lv.note}
+                                    onClick={() => setSel({ roomId: room.id, agentId: p.agent.id })}>
+                                    <span className="of-hot-body">
+                                        <LiveDot name={p.agent.name} accent={room.accent} busy={lv.busy} ceo={p.isCeo} size={p.isCeo ? 50 : 38} k={p.agent.id} range={12} />
+                                        <span className="of-hot-name">{p.isCeo ? 'CEO · ' : ''}{p.agent.name}</span>
+                                    </span>
+                                </button>;
+                            })}
+                            {hired.length === 0 && <div className="of-empty">الروم فيها الـCEO بس. ابدأ بأوردر وهو هيطلب تعيين اللي ناقص.</div>}
+                        </div>}
                 {selected && <PersonPanel room={room} agent={selected} views={views} bridgeNote={bridgeNote} hired={hired} onClose={() => setSel(null)}
                     onCreate={(t, f) => createOrder(room, t, f)} onApprovePlan={approvePlan} onApproveDelivery={approveDelivery} onToReal={toReal} />}
             </div>
