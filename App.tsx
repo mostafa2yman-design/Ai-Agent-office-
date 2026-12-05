@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Callout, Closing, FileCard, Group } from '@instinct/files';
-import { useOfficeState, sendJob, patchJob, Job, JobStage, PlanMode } from './store';
+import { useOfficeState, sendJob, patchJob, Job, JobStage, JobStep, PlanMode } from './store';
 import { Agent, RoomDef, baseRooms } from './data';
 import { OfficeFloor, Person, Kind } from './office';
 
@@ -26,7 +26,7 @@ type Order = {
     confirmed?: boolean;
     canceledAt?: number;
 };
-type View = Order & { job?: Job; stage?: JobStage; planReal: boolean; resultReal: boolean; trace: { at: number; text: string }[]; resultLink?: string; resultLinkLabel?: string; resultPoints: string[]; planNote?: string };
+type View = Order & { job?: Job; stage?: JobStage; planReal: boolean; resultReal: boolean; trace: { at: number; text: string }[]; resultLink?: string; resultLinkLabel?: string; resultPoints: string[]; planNote?: string; stepState: JobStep[]; pendingApproval: string[] };
 
 const STATE_LABEL: Record<Order['status'], string> = {
     plan: 'خطة بانتظار اعتمادك',
@@ -103,7 +103,7 @@ function mergeOrder(o: Order, job?: Job): View {
     if (o.status === 'closed') status = 'closed';
     else if (o.status === 'canceled' || stage === 'canceled') status = 'canceled';
     else if (stage === 'result_ready') status = 'review';
-    else if (o.status === 'running' || stage === 'exec_request' || stage === 'executing') status = 'running';
+    else if (o.status === 'running' || stage === 'exec_request' || stage === 'executing' || stage === 'dispatching') status = 'running';
     const result = job?.result?.summary ? job.result.summary : o.result;
     return {
         ...o, status, plan: steps, hires, shared, assign, result,
@@ -116,6 +116,8 @@ function mergeOrder(o: Order, job?: Job): View {
         resultLink: job?.result?.link,
         resultLinkLabel: job?.result?.linkLabel,
         planNote: job?.plan?.note,
+        stepState: job?.steps || [],
+        pendingApproval: job?.result?.pendingApproval || [],
     };
 }
 
@@ -125,7 +127,10 @@ function stateLabel(v: View) {
     if (v.stage === 'error') return 'الجسر وقف — محتاج تدخل';
     if (v.stage === 'result_ready') return 'النتيجة جاهزة — اعتمد الاستلام';
     if (v.status === 'review') return 'النتيجة جاهزة — اعتمد الاستلام';
-    if (v.status === 'running') return v.stage === 'executing' ? 'قيد التنفيذ على الجسر' : 'اعتمدت — مستني الجسر يبدأ';
+    if (v.status === 'running') {
+        if (v.stage === 'dispatching') return 'قيد التنفيذ على وكلاء Instinct';
+        return v.stage === 'executing' ? 'قيد التنفيذ على الجسر' : 'اعتمدت — مستني الجسر يبدأ';
+    }
     if (v.planReal) return 'خطة Instinct جاهزة — اعتمدها';
     return 'بانتظار خطة Instinct';
 }
@@ -133,6 +138,8 @@ function stateLabel(v: View) {
 function Avatar({ name, accent, size = 34 }: { name: string; accent: string; size?: number }) {
     return <span className="of-av" style={{ width: size, height: size, background: accent, fontSize: size * 0.38 }}>{initials(name)}</span>;
 }
+
+const STEP_STATUS: Record<string, string> = { queued: 'في الطابور', running: 'شغالة دلوقتي', done: 'خلصت', failed: 'وقفت' };
 
 const PLAN_MODE: Record<PlanMode, { label: string; hint: string; cls: string; icon: string; needsNote?: boolean }> = {
     regenerate: { label: 'أعد التفكير', hint: 'خطة جديدة من الصفر لنفس الطلب — محاولة مختلفة', cls: 'is-regen', icon: '↻' },
@@ -223,6 +230,24 @@ function OrderCard({ view, bridgeNote, onApprovePlan, onApproveDelivery, onToRea
             : <p className="of-sub">{st === 'closed' ? 'مفيش خطة مسجّلة.' : bridgeNote}</p>}
         {view.planNote && <p className="of-sub">{view.planNote}</p>}
 
+        {view.stepState.length > 0 && <>
+            <h5 className="of-h5">التوزيع على الوكلاء ({view.stepState.filter((x) => x.status === 'done').length}/{view.stepState.length})</h5>
+            <ul className="of-steps">
+                {view.stepState.map((x) => <li key={x.i} className={'of-step is-' + x.status}>
+                    <span className="of-step-i">{x.i}</span>
+                    <span className="of-step-main">
+                        <span className="of-step-head"><strong>{x.role}</strong>{x.claimedBy && <em className="of-step-agent">شغالة على: {x.claimedBy}</em>}</span>
+                        {x.roleLine && <span className="of-step-line">{x.roleLine}</span>}
+                        {x.result?.summary && <span className="of-step-res">{x.result.summary}</span>}
+                        {x.result?.link && <a className="of-result-link" href={x.result.link} target="_blank" rel="noreferrer">{x.result.linkLabel || 'افتح تسليم الخطوة'}</a>}
+                        {x.error && <span className="of-step-err">{x.error}</span>}
+                    </span>
+                    <span className={'of-step-st is-' + x.status}>{STEP_STATUS[x.status] || x.status}</span>
+                </li>)}
+            </ul>
+        </>}
+        {view.pendingApproval.length > 0 && <p className="of-gate">محتاج موافقتك قبل أي حاجة محجوزة: {view.pendingApproval.join(' · ')}</p>}
+
         {view.hires.length > 0 && <>
             <h5 className="of-h5">التعيينات المطلوبة ({view.hires.length})</h5>
             <ul className="of-hires">
@@ -259,7 +284,7 @@ function OrderCard({ view, bridgeNote, onApprovePlan, onApproveDelivery, onToRea
         </div>}
 
         {st === 'running' && <div className="of-act">
-            <span className="of-running"><span className="of-spin" />{view.stage === 'executing' ? 'Instinct بينفّذ الخطة… النتيجة هتظهر هنا لما تخلص.' : 'الخطة معتمدة — مستني الجسر يبدأ التنفيذ.'}</span>
+            <span className="of-running"><span className="of-spin" />{view.stage === 'dispatching' ? 'الجسر وزّع الخطوات على وكلاء Instinct — كل خطوة شغالة لوحدها ونتايجها بترجع هنا.' : view.stage === 'executing' ? 'Instinct بينفّذ الخطة… النتيجة هتظهر هنا لما تخلص.' : 'الخطة معتمدة — مستني الجسر يبدأ التنفيذ.'}</span>
         </div>}
 
         {(st === 'review' || st === 'closed') && (view.result || view.resultPoints.length > 0) && <div className="of-act">
@@ -283,6 +308,7 @@ function bridgeStageText(stage?: JobStage) {
         case 'plan_request': return 'الجسر: مستني يقرا الطلب';
         case 'plan_ready': return 'الجسر: الخطة اترجعت';
         case 'exec_request': return 'الجسر: التنفيذ مطلوب';
+        case 'dispatching': return 'الجسر: موزّع على وكلاء';
         case 'executing': return 'الجسر: بينفّذ';
         case 'result_ready': return 'الجسر: النتيجة اترجعت';
         case 'closed': return 'الجسر: مقفول';
