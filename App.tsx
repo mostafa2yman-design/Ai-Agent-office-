@@ -236,7 +236,7 @@ function OrderCard({ view, bridgeNote, onApprovePlan, onApproveDelivery, onToRea
                 {view.stepState.map((x) => <li key={x.i} className={'of-step is-' + x.status}>
                     <span className="of-step-i">{x.i}</span>
                     <span className="of-step-main">
-                        <span className="of-step-head"><strong>{x.role}</strong>{x.claimedBy && <em className="of-step-agent">شغالة على: {x.claimedBy}</em>}</span>
+                        <span className="of-step-head"><strong>{x.role}</strong>{x.claimedBy && <em className="of-step-agent">الوكيل: {x.claimedBy}</em>}</span>
                         {x.roleLine && <span className="of-step-line">{x.roleLine}</span>}
                         {x.result?.summary && <span className="of-step-res">{x.result.summary}</span>}
                         {x.result?.link && <a className="of-result-link" href={x.result.link} target="_blank" rel="noreferrer">{x.result.linkLabel || 'افتح تسليم الخطوة'}</a>}
