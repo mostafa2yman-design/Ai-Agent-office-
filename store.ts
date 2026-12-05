@@ -28,12 +28,31 @@ const headers = () => ({ apikey: SUPABASE_KEY, Authorization: 'Bearer ' + SUPABA
 
 export type PlanMode = 'regenerate' | 'modify' | 'alternative' | 'accumulate';
 
-export type JobStage = 'plan_request' | 'plan_ready' | 'plan_change_request' | 'exec_request' | 'executing' | 'result_ready' | 'closed' | 'canceled' | 'error';
+export type JobStage = 'plan_request' | 'plan_ready' | 'plan_change_request' | 'exec_request' | 'dispatching' | 'executing' | 'result_ready' | 'closed' | 'canceled' | 'error';
 
 export type JobHire = { agentId: string; name: string; role: string; reason: string };
 export type JobShared = { officeId: string; officeName: string; line: string };
 export type JobPlan = { steps: string[]; hires?: JobHire[]; shared?: JobShared[]; assign?: { name: string; line: string }[]; note?: string };
-export type JobResult = { summary: string; points?: string[]; link?: string; linkLabel?: string };
+export type JobResult = { summary: string; points?: string[]; link?: string; linkLabel?: string; pendingApproval?: string[] };
+
+// خطوة متوزّعة على وكيل حقيقي: الجسر بيكتبها بعد اعتماد الخطة، والوكيل بيكتب نتيجتها.
+export type JobStepStatus = 'queued' | 'running' | 'done' | 'failed';
+export type JobStep = {
+    i: number;
+    text: string;
+    role: string;
+    roleLine?: string;
+    agentId?: string;
+    agentName?: string;
+    tools?: string[];
+    status: JobStepStatus;
+    queuedAt?: number;
+    claimedBy?: string;
+    startedAt?: number;
+    doneAt?: number;
+    result?: { summary: string; points?: string[]; link?: string; linkLabel?: string; needsApproval?: string[]; notes?: string };
+    error?: string;
+};
 
 export type Job = {
     id: string;
@@ -50,6 +69,8 @@ export type Job = {
     plan?: JobPlan;
     planAt?: number;
     approvedAt?: number;
+    steps?: JobStep[];
+    dispatchAt?: number;
     result?: JobResult;
     resultAt?: number;
     trace?: { at: number; text: string }[];
