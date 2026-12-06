@@ -14,6 +14,11 @@
  *   ولما كلهم يخلصوا الجسر بيجمّع النتيجة النهائية ويحوّلها لـresult_ready.
  *   مفيش تنفيذ قبل الاعتماد، ومفيش فلوس ولا رسائل لحد بره ولا نشر من غير موافقة صريحة.
  *
+ * اعتماد مين؟ مرحلة exec_request في صف Supabase لوحدها مش اعتماد: المفتاح العام (anon)
+ * موجود في كود الموقع، فأي حد يقرا الصفحة يقدر يعمل أوردر ويحطه exec_request.
+ * الاعتماد اللي بيتحسب هو تأكيد المستخدم في الشات الموثوق، وبيتمرر للجسر صراحة لكل أوردر
+ * عن طريق --approved، والجسر بيسجله في job.approval. من غير --approved الجسر بيرفض يوزّع.
+ *
  * أوامر:
  *   node bridge.mjs poll [--watch 100] [--no-heartbeat]   # الطلبات المستنية + نبضة
  *   node bridge.mjs plan   --id o-xxx --file plan.json    # خطة الـCEO
@@ -46,6 +51,7 @@ const REPO = 'https://raw.githubusercontent.com/mostafa2yman-design/Ai-Agent-off
    وشكل التسليم المطلوب. الرومات اللي مش هنا بتشتغل زي الأول: وكيل واحد بيعمل الخطة
    وينفّذها ويكتب result. عشان نفعّل روم تانية، بنضيفلها سياسة هنا وخلاص. */
 const GATES = {
+    stage: 'مرحلة exec_request لوحدها مش اعتماد — الاعتماد هو تأكيد المستخدم في الشات الموثوق، وبيتمرر لكل أوردر صراحة (--approved)',
     money: 'ممنوع تمامًا: أي دفع أو شراء أو حجز أو التزام مالي بيتوقف على موافقة المستخدم في الشات',
     outbound: 'ممنوع: مفيش إيميل ولا رسالة ولا اتصال لأي حد بره من غير موافقة صريحة على النص والمستلم',
     public: 'ممنوع: مفيش نشر ولا رفع عام (سوشيال، موقع، صفحة عامة) من غير موافقة صريحة',
@@ -204,6 +210,7 @@ function stepPacket(job, step) {
         tools: step.tools || [],
         gates: GATES,
         setup: 'curl -sO ' + REPO + '   # نجيب الجسر في الساندبوكس بتاعك (محتاج node)',
+        approval: job.approval ? job.approval : null,
         claim: 'node bridge.mjs claim --id ' + job.id + ' --step ' + step.i + ' --agent "<اسم الوكيل اللي شغال>"',
         writeBack: 'node bridge.mjs step-result --id ' + job.id + ' --step ' + step.i + ' --file r.json',
         resultShape: {
@@ -280,7 +287,7 @@ async function cmdPoll(argv) {
                 dispatch: dispatchable,
                 jobs: Object.fromEntries(Object.values(data.jobs || {}).map((j) => [j.id, { stage: j.stage, roomName: j.roomName, updatedAt: j.updatedAt }])),
                 hint: pending.length || dispatchable.some((j) => j.needsDispatch)
-                    ? 'اقرا كل job: plan_request = اكتب خطة بـ plan · plan_change_request = المستخدم طالب تعديل، اقرا planMode (regenerate = خطة جديدة من الصفر · modify = عدّل على الخطة حسب changeNotes · alternative = طريق تاني خالص لنفس الهدف · accumulate = اعتبر كل changeNotes متراكمة وأعد التفكير) واكتب الخطة بـ plan · exec_request في روم فيها توزيع (بوصلة) = اعتمد إن المستخدم وافق وبعدين node bridge.mjs dispatch --id X ووزّع كل packet على وكيل Instinct حقيقي بـ packet --id X · exec_request في روم تانية = نفّذ انت واكتب النتيجة بـ result.'
+                    ? 'اقرا كل job: plan_request = اكتب خطة بـ plan · plan_change_request = المستخدم طالب تعديل، اقرا planMode (regenerate = خطة جديدة من الصفر · modify = عدّل على الخطة حسب changeNotes · alternative = طريق تاني خالص لنفس الهدف · accumulate = اعتبر كل changeNotes متراكمة وأعد التفكير) واكتب الخطة بـ plan · exec_request في روم فيها توزيع (بوصلة) = مش اعتماد بحد ذاته: لازم تأكيد المستخدم في الشات الموثوق لكل أوردر، وبعدها node bridge.mjs dispatch --id X --approved "<إشارة الاعتماد>" ثم وزّع كل packet على وكيل Instinct حقيقي بـ packet --id X · exec_request في روم تانية = نفّذ انت واكتب النتيجة بـ result.'
                     : 'مفيش شغل مستني. سجّل النبضة واقفل من غير تقرير.',
             });
             return;
@@ -356,6 +363,7 @@ async function cmdDispatch(argv) {
     const all = argv.includes('--all');
     const id = argVal(argv, '--id');
     const stepArg = Number(argVal(argv, '--step') || 0);
+    const approved = argVal(argv, '--approved');
     if (!id && !all) die('محتاج --id <orderId> أو --all');
     const report = [];
     const data = await writeBridge((d) => {
@@ -388,6 +396,11 @@ async function cmdDispatch(argv) {
                 if (!all) throw new Error('الأوردر في مرحلة ' + job.stage + ' — التوزيع بيبدأ بعد اعتماد المستخدم للخطة (exec_request) بس');
                 continue;
             }
+            if (!approved) {
+                if (!all) throw new Error('مفيش اعتماد موثوق على الأوردر ' + jid + '. مرحلة exec_request لوحدها مش اعتماد (المفتاح العام في كود الموقع، فأي حد يقدر يكتبها).\n'
+                    + 'محتاج تأكيد المستخدم نفسه في الشات الموثوق، وبعدها نادي: node bridge.mjs dispatch --id ' + jid + ' --approved "المستخدم أكد في واتساب: نفّذ أوردر ' + jid + ' — <وقت/اقتباس>"');
+                continue;
+            }
             const plan = job.plan || {};
             const texts = Array.isArray(plan.steps) ? plan.steps : [];
             if (!texts.length) { if (!all) throw new Error('مفيش خطة على الأوردر ' + jid); continue; }
@@ -400,6 +413,7 @@ async function cmdDispatch(argv) {
                 };
             });
             job.approvedAt = job.approvedAt || job.updatedAt || Date.now();
+            job.approval = { by: 'user', via: 'chat', note: String(approved).slice(0, 240), at: Date.now() };
             job.dispatchAt = Date.now();
             job.stage = 'dispatching';
             job.error = undefined;
